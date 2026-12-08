@@ -1,5 +1,5 @@
-import { createFactory } from 'ipfsd-ctl'
 import kubo from '@pkcprotocol/kubo'
+import { createFactory } from 'ipfsd-ctl'
 // @ts-expect-error needs https://github.com/schnittstabil/merge-options/pull/28
 import mergeOpts from 'merge-options'
 import { isNode } from 'wherearewe'

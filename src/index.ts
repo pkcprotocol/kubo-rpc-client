@@ -481,10 +481,28 @@ export interface Options {
   agent?: HttpAgent | HttpsAgent
   /**
    * The undici dispatcher this client sends its requests through (Node.js
-   * only). When omitted, each client gets an undici `Agent` of its own, so the
-   * global dispatcher of the process is never used.
+   * only). When omitted, each client gets a dispatcher of its own (see
+   * `http2`), so the global dispatcher of the process is never used.
    */
   dispatcher?: Dispatcher
+  /**
+   * Node.js only, ignored when `dispatcher` is given. `auto` (default): before
+   * its first request the client asks the node whether it speaks HTTP/2
+   * (cleartext h2c for an `http:` URL, `h2` over TLS for an `https:` one), and
+   * uses it if so, HTTP/1.1 otherwise. `never`: always HTTP/1.1.
+   *
+   * Over HTTP/1.1 each pubsub subscription holds a TCP connection, and a local
+   * port, of its own, so one process runs out at a few tens of thousands of
+   * subscriptions. Over HTTP/2 they share connections, each filled up to the
+   * stream limit the node announces (100 when it announces none, 1,000 at
+   * most).
+   *
+   * The answer is kept for the life of the client. A node that gives none
+   * (refuses the connection, closes it without a reply, or is silent for 5
+   * seconds) is asked again on the next request; the requests that waited go
+   * out over HTTP/1.1.
+   */
+  http2?: 'auto' | 'never'
 }
 
 export interface IPLDOptions {

@@ -26,7 +26,7 @@ export default {
       }, {
         type: 'kubo',
         rpc: (await import('./dist/src/index.js')).create,
-        bin: (await import('kubo')).default.path()
+        bin: (await import('@pkcprotocol/kubo')).default.path()
       })
 
       const echoServer = new EchoServer()

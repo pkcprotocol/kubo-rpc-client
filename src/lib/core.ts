@@ -51,7 +51,7 @@ const normalizeOptions = (options: Options | URL | Multiaddr | string = {}): Opt
   // in browsers, createDispatcher() gives none (dispatcher.browser.ts); not
   // gated on isNode, which is false in Electron's main process, where
   // requests still go through undici
-  const dispatcher = opts.dispatcher ?? createDispatcher()
+  const dispatcher = opts.dispatcher ?? createDispatcher(url, { http2: opts.http2 })
 
   return {
     ...opts,

@@ -10,7 +10,7 @@
 > | Patch | Upstream |
 > |---|---|
 > | Tests run against `@pkcprotocol/kubo` (Kubo 0.43) instead of `kubo` (0.38), skipping the 5 interface tests whose Kubo behaviour changed | fork only |
-> | Requests go through a dispatcher of each client's own, with no body timeout; new `dispatcher` option, `agent` deprecated ([#381](https://github.com/ipfs/js-kubo-rpc-client/issues/381)) | upstream PR to come |
+> | Requests go through a dispatcher of each client's own, with no body timeout; new `dispatcher` option, `agent` deprecated ([#381](https://github.com/ipfs/js-kubo-rpc-client/issues/381)) | [ipfs/js-kubo-rpc-client#382](https://github.com/ipfs/js-kubo-rpc-client/pull/382) |
 >
 > Bugs in this build: [pkcprotocol/kubo-rpc-client issues](https://github.com/pkcprotocol/kubo-rpc-client/issues).
 

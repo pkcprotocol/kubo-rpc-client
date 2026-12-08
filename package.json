@@ -1,19 +1,18 @@
 {
-  "name": "kubo-rpc-client",
-  "version": "7.1.0",
+  "name": "@pkcprotocol/kubo-rpc-client",
+  "version": "7.1.0-pkc.0",
   "description": "A client library for the Kubo RPC API",
   "license": "Apache-2.0 OR MIT",
-  "homepage": "https://github.com/ipfs/js-kubo-rpc-client#readme",
+  "homepage": "https://github.com/pkcprotocol/kubo-rpc-client#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ipfs/js-kubo-rpc-client.git"
+    "url": "git+https://github.com/pkcprotocol/kubo-rpc-client.git"
   },
   "bugs": {
-    "url": "https://github.com/ipfs/js-kubo-rpc-client/issues"
+    "url": "https://github.com/pkcprotocol/kubo-rpc-client/issues"
   },
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "keywords": [
     "http",
@@ -183,6 +182,7 @@
   "devDependencies": {
     "@ipld/car": "^5.0.3",
     "@libp2p/utils": "^7.0.5",
+    "@pkcprotocol/kubo": "0.43.2-pkc.2",
     "@types/pako": "^2.0.3",
     "@types/readable-stream": "^4.0.11",
     "@types/sinon": "^21.0.1",
@@ -203,7 +203,6 @@
     "it-pipe": "^3.0.1",
     "it-tar": "^6.0.0",
     "it-to-buffer": "^5.0.0",
-    "kubo": "^0.38.0",
     "mock-ipfs-pinning-service": "^0.4.2",
     "nock": "^14.0.1",
     "p-defer": "^4.0.0",
@@ -214,7 +213,7 @@
     "sinon": "^22.0.0"
   },
   "browser": {
-    "kubo": false,
+    "@pkcprotocol/kubo": false,
     "./dist/src/lib/glob-source.js": false,
     "./dist/src/lib/files/normalise-content.js": "./dist/src/lib/files/normalise-content.browser.js",
     "./dist/src/lib/files/normalise-input-multiple.js": "./dist/src/lib/files/normalise-input-multiple.browser.js",

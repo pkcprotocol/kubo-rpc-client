@@ -1,3 +1,18 @@
+> [!NOTE]
+> **This is the pkcprotocol build of kubo-rpc-client**, published as [`@pkcprotocol/kubo-rpc-client`](https://www.npmjs.com/package/@pkcprotocol/kubo-rpc-client).
+>
+> Why it exists: [pkc-js](https://github.com/pkcprotocol/pkc-js) needs client-side changes that upstream has not released. Upstream [ipfs/js-kubo-rpc-client](https://github.com/ipfs/js-kubo-rpc-client) has had no release since v7.1.0 (June 2026), and Shipyard's IPFS maintenance ended on 2026-09-30 (see "Maintainer Info" in the [Kubo README](https://github.com/ipfs/kubo#readme)). The main change is HTTP/2 to Kubo: one node subscribing to many pubsub topics runs out of local TCP ports over HTTP/1.1, at about 28,000 subscriptions on Linux ([pkc-js#670](https://github.com/pkcprotocol/pkc-js/issues/670)). It pairs with [pkcprotocol/kubo](https://github.com/pkcprotocol/kubo), which serves cleartext HTTP/2 (h2c) on the RPC port.
+>
+> Branches: `pkc` (default) is an upstream release tag plus the patches below. `main` follows upstream untouched.
+>
+> Rules: every patch is also proposed upstream, and is dropped here once an upstream release has it. Versions are `<upstream>-pkc.<n>`, and a new one is published to npm on every push to `pkc` that changes more than Markdown.
+>
+> | Patch | Upstream |
+> |---|---|
+> | Tests run against `@pkcprotocol/kubo` (Kubo 0.43) instead of `kubo` (0.38), skipping the 5 interface tests whose Kubo behaviour changed | fork only |
+>
+> Bugs in this build: [pkcprotocol/kubo-rpc-client issues](https://github.com/pkcprotocol/kubo-rpc-client/issues).
+
 ## Kubo RPC Client
 
 <h3 align="center">JavaScript client library for the Kubo RPC API</h3>
@@ -26,7 +41,7 @@
 # Install
 
 ```console
-$ npm i kubo-rpc-client
+$ npm i @pkcprotocol/kubo-rpc-client
 ```
 
 ## Browser `<script>` tag

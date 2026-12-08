@@ -4,6 +4,7 @@ import { Readable } from 'node:stream'
 import tls from 'node:tls'
 import { logger } from '@libp2p/logger'
 import { Agent, Client, Dispatcher } from 'undici'
+import { StreamError } from './http/error.ts'
 
 const log = logger('kubo-rpc-client:dispatcher')
 
@@ -191,6 +192,21 @@ interface Hooks {
   done?(): void
 }
 
+// A handler that passes every call on to `handler`
+function forwarded (handler: Dispatcher.DispatchHandler): Dispatcher.DispatchHandler {
+  return {
+    onRequestStart: (controller, context) => handler.onRequestStart?.(controller, context),
+    onRequestUpgrade: (controller, statusCode, headers, socket) => handler.onRequestUpgrade?.(controller, statusCode, headers, socket),
+    onResponseStart: (controller, statusCode, headers, statusMessage) => handler.onResponseStart?.(controller, statusCode, headers, statusMessage),
+    onResponseData: (controller, chunk) => handler.onResponseData?.(controller, chunk),
+    onResponseStarted: () => handler.onResponseStarted?.(),
+    onBodySent: (chunk) => handler.onBodySent?.(chunk),
+    onRequestSent: () => handler.onRequestSent?.(),
+    onResponseEnd: (controller, trailers) => handler.onResponseEnd?.(controller, trailers),
+    onResponseError: (controller, error) => handler.onResponseError?.(controller, error)
+  }
+}
+
 // The handler of a request with hooks for when its response starts and ends
 function hooked (handler: Dispatcher.DispatchHandler, hooks: Hooks): Dispatcher.DispatchHandler {
   let started = false
@@ -209,18 +225,13 @@ function hooked (handler: Dispatcher.DispatchHandler, hooks: Hooks): Dispatcher.
     }
   }
   return {
-    onRequestStart: (controller, context) => handler.onRequestStart?.(controller, context),
-    onRequestUpgrade: (controller, statusCode, headers, socket) => handler.onRequestUpgrade?.(controller, statusCode, headers, socket),
+    ...forwarded(handler),
     onResponseStart: (controller, statusCode, headers, statusMessage) => {
       if (statusCode >= 200) {
         start()
       }
       handler.onResponseStart?.(controller, statusCode, headers, statusMessage)
     },
-    onResponseData: (controller, chunk) => handler.onResponseData?.(controller, chunk),
-    onResponseStarted: () => handler.onResponseStarted?.(),
-    onBodySent: (chunk) => handler.onBodySent?.(chunk),
-    onRequestSent: () => handler.onRequestSent?.(),
     onResponseEnd: (controller, trailers) => {
       try {
         handler.onResponseEnd?.(controller, trailers)
@@ -234,6 +245,41 @@ function hooked (handler: Dispatcher.DispatchHandler, hooks: Hooks): Dispatcher.
       } finally {
         finish()
       }
+    }
+  }
+}
+
+/**
+ * Kubo reports an error that happens after a streamed response started in its
+ * `X-Stream-Error` trailer (JSON with a `Message`), and then ends the response
+ * as if it had succeeded. fetch gives no access to trailers, so the response
+ * of a pubsub subscription fails here with that error instead, and reading
+ * its body throws. Only there: other commands report what failed in their
+ * body as well, as results (`QUERY_ERROR` events of `routing.findPeer`, the
+ * error text of `files.rm`), and the trailer would take their place.
+ */
+function failOnStreamError (handler: Dispatcher.DispatchHandler): Dispatcher.DispatchHandler {
+  return {
+    ...forwarded(handler),
+    onResponseEnd: (controller, trailers) => {
+      const streamError = trailers?.['x-stream-error']
+      if (streamError == null || streamError === '') {
+        handler.onResponseEnd?.(controller, trailers)
+        return
+      }
+      const text = Array.isArray(streamError) ? streamError.join(', ') : String(streamError)
+      let message = text
+      try {
+        message = JSON.parse(text).Message ?? text
+      } catch {}
+      // Later, not now: undici's fetch hooks its response stream to errors a
+      // few microtasks after the headers arrived, and a response that arrived
+      // whole in one read ends before that. An error reported now would
+      // leave the stream neither errored nor closed, and reading it would
+      // never end.
+      setImmediate(() => {
+        handler.onResponseError?.(controller, new StreamError(message))
+      })
     }
   }
 }
@@ -573,9 +619,13 @@ export class KuboDispatcher extends Dispatcher {
   #send (layout: Layout, options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler): boolean {
     // only the handlers of fetch and of undici's own API: an old-style handler
     // is passed on as it is
-    if (!isPubsubSubscription(options) || typeof handler.onRequestStart !== 'function') {
+    if (typeof handler.onRequestStart !== 'function') {
       return layout.dispatch(options, handler)
     }
+    if (!isPubsubSubscription(options)) {
+      return layout.dispatch(options, handler)
+    }
+    handler = failOnStreamError(handler)
     if (this.#opening >= this.#options.maxOpeningSubscriptions) {
       this.#waitingSubscriptions.push([options, handler])
       return true

@@ -259,7 +259,10 @@ function executeTests (commonFactory: Factory<KuboNode>): void {
       pubsub: true
     }
   }), {
-    skip: isWindows
+    skip: [{
+      name: '.pubsub.subscribe - should receive multiple messages',
+      reason: 'pkcprotocol: it publishes 5 messages at once from one node, and Kubo 0.43 drops the ones whose seqno its BasicSeqnoValidator sees out of order (upstream tests run on Kubo 0.38)'
+    }].concat(isWindows
       ? [{
           name: 'should send/receive 100 messages',
           reason: 'FIXME https://github.com/ipfs/interface-ipfs-core/pull/188#issuecomment-354673246 and https://github.com/ipfs/kubo/issues/4778'
@@ -268,10 +271,7 @@ function executeTests (commonFactory: Factory<KuboNode>): void {
           name: 'should receive multiple messages',
           reason: 'FIXME https://github.com/ipfs/interface-ipfs-core/pull/188#issuecomment-354673246 and https://github.com/ipfs/kubo/issues/4778'
         }]
-      : [{
-          name: '.pubsub.subscribe - should receive multiple messages',
-          reason: 'pkcprotocol: it publishes 5 messages at once from one node, and Kubo 0.43 drops the ones whose seqno its BasicSeqnoValidator sees out of order (upstream tests run on Kubo 0.38)'
-        }]
+      : [])
   })
 
   tests.repo(commonFactory)

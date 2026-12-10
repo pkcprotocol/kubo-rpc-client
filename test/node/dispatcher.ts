@@ -39,6 +39,14 @@ async function startServer (): Promise<{ url: string, paths: string[], openConne
   }
 }
 
+// resolves once `condition` holds, or after `ms`
+async function until (condition: () => boolean, ms: number): Promise<void> {
+  const end = Date.now() + ms
+  while (!condition() && Date.now() < end) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
 describe('dispatcher', function () {
   let server: Awaited<ReturnType<typeof startServer>>
 
@@ -90,11 +98,7 @@ describe('dispatcher', function () {
   })
 
   describe('close()', () => {
-    const waitForNoConnections = async (): Promise<void> => {
-      for (let i = 0; i < 100 && server.openConnections() > 0; i++) {
-        await new Promise(resolve => setTimeout(resolve, 20))
-      }
-    }
+    const waitForNoConnections = async (): Promise<void> => { await until(() => server.openConnections() === 0, 2000) }
 
     it('closes the connections of the dispatcher the client made for itself', async () => {
       const ipfs = httpClient(server.url)
@@ -134,16 +138,12 @@ describe('dispatcher', function () {
       try {
         const ipfs = httpClient(`http://127.0.0.1:${address.port}`)
         const request = ipfs.id().then(() => 'answered', () => 'failed')
-        for (let i = 0; i < 100 && open === 0; i++) {
-          await new Promise(resolve => setTimeout(resolve, 10))
-        }
+        await until(() => open > 0, 1000)
         expect(open).to.equal(1, 'the probe connected')
 
         await ipfs.close()
         // well under the 5 s probe timeout
-        for (let i = 0; i < 25 && open > 0; i++) {
-          await new Promise(resolve => setTimeout(resolve, 20))
-        }
+        await until(() => open === 0, 500)
 
         expect(open).to.equal(0, 'the probe connection is still open')
         expect(await request).to.equal('failed')

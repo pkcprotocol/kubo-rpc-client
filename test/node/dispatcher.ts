@@ -7,8 +7,9 @@ import type { Dispatcher } from 'undici'
 const ID = 'QmfGBRT6BbWJd7yUc2uYdaUZJBbnEFvTqehPFoSMQ6wgdr'
 
 // answers every request like `ipfs id` and remembers the paths it was asked for
-async function startServer (): Promise<{ url: string, paths: string[], close(): Promise<void> }> {
+async function startServer (): Promise<{ url: string, paths: string[], openConnections(): number, close(): Promise<void> }> {
   const paths: string[] = []
+  let open = 0
   const server = http.createServer((req, res) => {
     paths.push(req.url ?? '')
     req.resume()
@@ -16,6 +17,10 @@ async function startServer (): Promise<{ url: string, paths: string[], close(): 
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ID, Addresses: [] }))
     })
+  })
+  server.on('connection', (socket) => {
+    open++
+    socket.once('close', () => { open-- })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -25,6 +30,7 @@ async function startServer (): Promise<{ url: string, paths: string[], close(): 
   return {
     url: `http://127.0.0.1:${address.port}`,
     paths,
+    openConnections: () => open,
     close: async () => {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => { resolve() }))
@@ -80,5 +86,47 @@ describe('dispatcher', function () {
     } finally {
       setGlobalDispatcher(previous)
     }
+  })
+
+  describe('close()', () => {
+    const waitForNoConnections = async (): Promise<void> => {
+      for (let i = 0; i < 100 && server.openConnections() > 0; i++) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+    }
+
+    it('closes the connections of the dispatcher the client made for itself', async () => {
+      const ipfs = httpClient(server.url)
+      await ipfs.id()
+      expect(server.openConnections()).to.equal(1, 'the connection is kept alive after the request')
+
+      await ipfs.close()
+      await waitForNoConnections()
+
+      expect(server.openConnections()).to.equal(0)
+    })
+
+    it('fails a request made after it', async () => {
+      const ipfs = httpClient(server.url)
+      await ipfs.id()
+      await ipfs.close()
+
+      await expect(ipfs.id()).to.eventually.be.rejected()
+    })
+
+    it('leaves a dispatcher passed to create() open', async () => {
+      const agent = new Agent()
+      try {
+        const ipfs = httpClient({ url: server.url, dispatcher: agent })
+        await ipfs.id()
+        await ipfs.close()
+
+        expect(agent.closed).to.be.false()
+        expect(agent.destroyed).to.be.false()
+        expect(server.openConnections()).to.equal(1)
+      } finally {
+        await agent.close()
+      }
+    })
   })
 })

@@ -13,6 +13,7 @@
 > | Requests go through a dispatcher of each client's own: with no `dispatcher` passed, an undici `Agent` with no body timeout; new `dispatcher` option, `agent` deprecated; `timeout` now applies ([#381](https://github.com/ipfs/js-kubo-rpc-client/issues/381)) | [ipfs/js-kubo-rpc-client#382](https://github.com/ipfs/js-kubo-rpc-client/pull/382) |
 > | HTTP/2 to Kubo: the client probes the node once (h2c for `http:`, ALPN for `https:`), keeps the answer (a node that gives none is asked again on the next request), puts pubsub subscriptions on connections of their own filled to the server's stream limit (100 if it announces none, 1,000 at most), opens at most 32 subscriptions at once, and relies on undici's PING to close dead connections; new `http2` option ([pkc-js#670](https://github.com/pkcprotocol/pkc-js/issues/670)) | upstream PR to come |
 > | `pubsub.subscribe()` resolves once the node has subscribed (after a second with no answer in Firefox, whose fetch waits for the first message) and rejects when the node refuses (in Firefox, a refusal that comes after that second goes to `onError` as fatal instead); a subscription that ends without `unsubscribe()` (the node ended it, its `X-Stream-Error` trailer, a dropped connection) is reported to `onError` as fatal, so it can be subscribed again | upstream PR to come |
+> | `close()` closes the connections of the dispatcher the client made for itself, which otherwise stay open until the node closes them ([pkc-js#701](https://github.com/pkcprotocol/pkc-js/pull/701)) | upstream PR to come |
 >
 > Not detected: a subscription whose handler inside Kubo is stuck, with its connection still open and answering, delivers no more messages and reports nothing. Detecting that needs a heartbeat from Kubo.
 >
@@ -139,6 +140,10 @@ All core API methods take *additional* `options` specific to the HTTP API:
 - `ipfs.getEndpointConfig()`
 
 Call this on your client instance to return an object containing the `host`, `port`, `protocol` and `api-path`.
+
+- `ipfs.close()`
+
+Closes the connections of the dispatcher the client made for itself (Node.js only, does nothing in browsers). Requests still running fail, pubsub subscriptions included, and so do requests made afterwards. A `dispatcher` passed to the constructor is left alone: close it yourself.
 
 ### Static Types and Utils
 

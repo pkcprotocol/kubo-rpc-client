@@ -273,4 +273,21 @@ describe('pubsub.subscribe', function () {
 
     expect(errors).to.be.empty()
   })
+
+  it('reports a running subscription as lost when the client is closed', async () => {
+    const server = await startServer((_req, res) => {
+      streaming(res)
+      res.flushHeaders()
+    })
+    close = server.close
+
+    const lost = new Promise<{ err: Error, fatal?: boolean }>((resolve) => {
+      void server.ipfs.pubsub.subscribe('topic', () => {}, { onError: (err, fatal) => { resolve({ err, fatal }) } })
+    })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    await server.ipfs.close()
+
+    const { fatal } = await lost
+    expect(fatal).to.not.equal(false)
+  })
 })

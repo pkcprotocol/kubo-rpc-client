@@ -281,10 +281,10 @@ describe('pubsub.subscribe', function () {
     })
     close = server.close
 
-    const lost = new Promise<{ err: Error, fatal?: boolean }>((resolve) => {
-      void server.ipfs.pubsub.subscribe('topic', () => {}, { onError: (err, fatal) => { resolve({ err, fatal }) } })
-    })
-    await new Promise(resolve => setTimeout(resolve, 100))
+    let lostResolve: (value: { err: Error, fatal?: boolean }) => void = () => {}
+    const lost = new Promise<{ err: Error, fatal?: boolean }>((resolve) => { lostResolve = resolve })
+    // running: the node has answered
+    await server.ipfs.pubsub.subscribe('topic', () => {}, { onError: (err, fatal) => { lostResolve({ err, fatal }) } })
     await server.ipfs.close()
 
     const { fatal } = await lost

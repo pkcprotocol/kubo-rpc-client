@@ -1,4 +1,5 @@
 import http from 'node:http'
+import net from 'node:net'
 import { expect } from 'aegir/chai'
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { create as httpClient } from '../../src/index.ts'
@@ -112,6 +113,44 @@ describe('dispatcher', function () {
       await ipfs.close()
 
       await expect(ipfs.id()).to.eventually.be.rejected()
+    })
+
+    it('stops a protocol probe the node has not answered yet', async () => {
+      // a node that accepts connections and never answers, so the probe waits for its timeout
+      let open = 0
+      const sockets = new Set<net.Socket>()
+      const silent = net.createServer((socket) => {
+        open++
+        sockets.add(socket)
+        // read, or the client closing the connection goes unnoticed
+        socket.resume()
+        socket.once('close', () => { open--; sockets.delete(socket) })
+      })
+      await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve))
+      const address = silent.address()
+      if (address == null || typeof address === 'string') {
+        throw new Error('no port')
+      }
+      try {
+        const ipfs = httpClient(`http://127.0.0.1:${address.port}`)
+        const request = ipfs.id().then(() => 'answered', () => 'failed')
+        for (let i = 0; i < 100 && open === 0; i++) {
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        expect(open).to.equal(1, 'the probe connected')
+
+        await ipfs.close()
+        // well under the 5 s probe timeout
+        for (let i = 0; i < 25 && open > 0; i++) {
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+
+        expect(open).to.equal(0, 'the probe connection is still open')
+        expect(await request).to.equal('failed')
+      } finally {
+        sockets.forEach(socket => socket.destroy())
+        await new Promise<void>(resolve => silent.close(() => { resolve() }))
+      }
     })
 
     it('leaves a dispatcher passed to create() open', async () => {

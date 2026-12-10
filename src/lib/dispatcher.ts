@@ -72,6 +72,8 @@ interface ProbeResult {
 interface Probe {
   /** undefined: the node gave no answer (down, or not listening yet) */
   result: Promise<ProbeResult | undefined>
+  /** ends the probe now, with no answer, and releases its connection and timer */
+  cancel(): void
 }
 
 /**
@@ -85,6 +87,7 @@ interface Probe {
  * `timeout`, is no answer.
  */
 function probe (url: URL, timeout: number): Probe {
+  let cancel = (): void => {}
   const result = new Promise<ProbeResult | undefined>((resolve) => {
     const host = url.hostname.replace(/^\[(.*)\]$/, '$1')
     const defaultPort = url.protocol === 'https:' ? 443 : 80
@@ -104,6 +107,7 @@ function probe (url: URL, timeout: number): Probe {
       open.socket?.destroy()
       resolve(answer)
     }
+    cancel = () => { finish(undefined) }
     const timer = setTimeout(() => { finish(undefined) }, timeout)
 
     // after a connection was made, a reply that is not HTTP/2 (an HTTP/1.1
@@ -150,7 +154,7 @@ function probe (url: URL, timeout: number): Probe {
     })
   })
 
-  return { result }
+  return { result, cancel }
 }
 
 const isPubsubSubscription = (options: Dispatcher.DispatchOptions): boolean => {
@@ -513,6 +517,7 @@ export class KuboDispatcher extends Dispatcher {
   #elsewhere?: Agent
   // the probe running, if any
   #probed?: Promise<void>
+  #cancelProbe?: () => void
   #closed = false
   #destroyed = false
 
@@ -591,8 +596,11 @@ export class KuboDispatcher extends Dispatcher {
       return
     }
     this.#probing = true
-    this.#probed = probe(this.#url, this.#options.probeTimeout).result.then((answer) => {
+    const running = probe(this.#url, this.#options.probeTimeout)
+    this.#cancelProbe = running.cancel
+    this.#probed = running.result.then((answer) => {
       this.#probing = false
+      this.#cancelProbe = undefined
       // closed but not destroyed: the requests still pending go out, and
       // close() waits for them
       if (this.#destroyed) {
@@ -681,7 +689,8 @@ export class KuboDispatcher extends Dispatcher {
    * once the probe answers, and waits for them, as undici's `close()` does.
    * A pubsub subscription does not end by itself, so one that has not been
    * sent yet fails instead: waiting for it could keep close() pending forever.
-   * destroy() fails everything that has not been sent.
+   * destroy() fails everything that has not been sent, and stops a probe
+   * still running.
    */
   async #end (end: (target: Layout | Agent) => Promise<void>, error: Error | null, graceful: boolean): Promise<void> {
     this.#closed = true
@@ -696,6 +705,9 @@ export class KuboDispatcher extends Dispatcher {
     }
     if (graceful) {
       await this.#probed
+    } else {
+      // nothing waits for its answer any more
+      this.#cancelProbe?.()
     }
     const targets = [this.#layout, this.#http1, this.#elsewhere].filter((target): target is Layout | Agent => target != null)
     await Promise.all(targets.map(end))

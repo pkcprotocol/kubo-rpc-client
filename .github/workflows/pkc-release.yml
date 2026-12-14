@@ -1,7 +1,16 @@
 # Publishes @pkcprotocol/kubo-rpc-client on every push to the pkc branch, the way pkc-js releases on every push to
 # master. The version is <upstream>-pkc.<n>: <upstream> is the version in package.json without its -pkc suffix (the
-# upstream release the branch is built on) and <n> is one more than the last v<upstream>-pkc.* tag. After publishing
-# it pushes the version commit and the tag back to pkc (a push made with GITHUB_TOKEN starts no workflow).
+# upstream release the branch is built on) and <n> is one more than the last v<upstream>-pkc.* tag or version on npm,
+# whichever is higher.
+#
+# A run releases only the commit that started it, and only while that commit is the tip of pkc: npm's provenance
+# names that commit as the source, so a run must not publish any other. It pushes the version commit and the tag back
+# to pkc before it publishes (a push made with GITHUB_TOKEN starts no workflow). So of two pushes in a row the first
+# run releases nothing and the second releases both commits; and when a commit lands while a run is going, that run's
+# push is refused, it publishes nothing, and the run of the newer commit releases the lot. A newer commit that changes
+# only docs starts no run: the release then waits for the next push. If publishing fails after the tag is pushed,
+# re-run the job: a re-run publishes the version its commit was tagged with when npm does not have it, unless npm has
+# a newer version by then, which contains the commit anyway.
 #
 # Uses npm Trusted Publishing (OIDC): the package's trusted publisher on npmjs.com is this repository and this workflow
 # file, so keep its name. Publishing runs only while the repository variable PKC_PUBLISH is "true"; otherwise, and
@@ -50,13 +59,45 @@ jobs:
           case "$UPSTREAM" in
             ""|*-*) echo "::error::package.json has no release version ($UPSTREAM): the pkc branch must be built on an upstream release tag"; exit 1 ;;
           esac
-          EXISTING=$(git tag --points-at HEAD --list "v${UPSTREAM}-pkc.*" | head -1)
-          if [ -n "$EXISTING" ]; then
-            echo "This commit is already released as $EXISTING"
+          PKG=$(node -p 'require("./package.json").name')
+          # asked of the registry itself: a version that was published without its tag reaching pkc is still taken
+          PUBLISHED=$(curl -fsS --retry 3 "https://registry.npmjs.org/${PKG/\//%2f}" | node -e 'let s = ""; process.stdin.on("data", d => { s += d }).on("end", () => console.log(Object.keys(JSON.parse(s).versions).join("\n")))')
+          HEAD_SHA=$(git rev-parse HEAD)
+          # the tag of this commit's release is on the version commit, the child of this commit
+          RELEASED=""
+          for TAG in $(git tag --list "v${UPSTREAM}-pkc.*"); do
+            if [ "$(git rev-parse -q --verify "$TAG~1" || true)" = "$HEAD_SHA" ] || [ "$(git rev-parse "$TAG^{commit}")" = "$HEAD_SHA" ]; then
+              RELEASED="$TAG"
+            fi
+          done
+          if [ -n "$RELEASED" ]; then
+            VERSION="${RELEASED#v}"
+            # every version has the form <upstream>-pkc.<n>, which sort -V puts in release order
+            NEWEST=$({ grep -E '^[0-9]+\.[0-9]+\.[0-9]+-pkc\.[0-9]+$' <<< "$PUBLISHED" || true; echo "$VERSION"; } | sort -V | tail -1)
+            if grep -qxF "$VERSION" <<< "$PUBLISHED"; then
+              echo "This commit is already released as $RELEASED"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            elif [ "$NEWEST" != "$VERSION" ]; then
+              # publishing it now would move the "latest" tag of npm back to it
+              echo "::notice::This commit is tagged $RELEASED, which npm does not have, but npm has the newer $NEWEST, which contains this commit: publishing nothing."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "This commit is tagged $RELEASED but npm does not have it: publishing it"
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              echo "tagged=true" >> "$GITHUB_OUTPUT"
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          # an assignment of its own, so that a lookup that fails stops the job instead of reading as "pkc has moved"
+          TIP=$(git ls-remote origin refs/heads/pkc | cut -f1)
+          if [ -z "$TIP" ]; then echo "::error::could not read the tip of pkc"; exit 1; fi
+          if [ "$TIP" != "$HEAD_SHA" ]; then
+            echo "::notice::This commit is not the tip of pkc, so this run releases nothing: the run of the tip releases it."
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          LAST=$(git tag --list "v${UPSTREAM}-pkc.*" | sed "s/^v${UPSTREAM}-pkc\.//" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          LAST=$({ git tag --list "v${UPSTREAM}-pkc.*" | sed 's/^v//'; echo "$PUBLISHED"; } | sed -n "s/^${UPSTREAM}-pkc\.\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
           VERSION="${UPSTREAM}-pkc.$(( ${LAST:--1} + 1 ))"
           echo "Next version: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -65,15 +106,26 @@ jobs:
         if: github.event_name == 'push' && vars.PKC_PUBLISH == 'true' && steps.next.outputs.release == 'true'
         env:
           VERSION: ${{ steps.next.outputs.version }}
+          TAGGED: ${{ steps.next.outputs.tagged }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           npm version "$VERSION" --no-git-tag-version --allow-same-version
+          if [ "$TAGGED" != "true" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json
+            git diff --cached --quiet || git commit -m "chore(release): $VERSION [skip ci]"
+            git tag "v$VERSION"
+            # the commit and the tag go up together or not at all, and before npm has anything: a refused push then
+            # costs no version number
+            if ! git push --atomic origin HEAD:pkc "v$VERSION"; then
+              TIP=$(git ls-remote origin refs/heads/pkc | cut -f1)
+              if [ -n "$TIP" ] && [ "$TIP" != "$GITHUB_SHA" ]; then
+                echo "::warning::pkc moved during this run, so $VERSION was not published. The run of the newer commit releases this one too; if that push started none (it changed only docs), the release waits for the next push."
+                exit 0
+              fi
+              exit 1
+            fi
+          fi
           # every version is a "-pkc.N" prerelease to npm, which then needs a tag
           npm publish --access public --tag latest --provenance
-          git add package.json
-          git diff --cached --quiet || git commit -m "chore(release): $VERSION [skip ci]"
-          git tag "v$VERSION"
-          git push origin HEAD:pkc
-          git push origin "v$VERSION"

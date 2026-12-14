@@ -89,7 +89,10 @@ jobs:
             fi
             exit 0
           fi
-          if [ "$(git ls-remote origin refs/heads/pkc | cut -f1)" != "$HEAD_SHA" ]; then
+          # an assignment of its own, so that a lookup that fails stops the job instead of reading as "pkc has moved"
+          TIP=$(git ls-remote origin refs/heads/pkc | cut -f1)
+          if [ -z "$TIP" ]; then echo "::error::could not read the tip of pkc"; exit 1; fi
+          if [ "$TIP" != "$HEAD_SHA" ]; then
             echo "::notice::This commit is not the tip of pkc, so this run releases nothing: the run of the tip releases it."
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -116,7 +119,8 @@ jobs:
             # the commit and the tag go up together or not at all, and before npm has anything: a refused push then
             # costs no version number
             if ! git push --atomic origin HEAD:pkc "v$VERSION"; then
-              if [ "$(git ls-remote origin refs/heads/pkc | cut -f1)" != "$GITHUB_SHA" ]; then
+              TIP=$(git ls-remote origin refs/heads/pkc | cut -f1)
+              if [ -n "$TIP" ] && [ "$TIP" != "$GITHUB_SHA" ]; then
                 echo "::warning::pkc moved during this run, so $VERSION was not published. The run of the newer commit releases this one too; if that push started none (it changed only docs), the release waits for the next push."
                 exit 0
               fi

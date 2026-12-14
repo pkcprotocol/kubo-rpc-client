@@ -58,6 +58,15 @@ export function testImport (factory: Factory<KuboNode>, options: MochaConfig): v
       expect(imported).to.deep.equal({ name, id: peerId.toString() })
     })
 
+    it('should default the format of a PEM string when format is passed as undefined', async () => {
+      const name = nanoid()
+      const key = await generateKeyPair('Ed25519')
+      const peerId = peerIdFromPrivateKey(key)
+
+      const imported = await ipfs.key.import(name, toPkcs8Pem(key), { format: undefined, ipnsBase: 'b58mh' })
+      expect(imported).to.deep.equal({ name, id: peerId.toString() })
+    })
+
     it('should refuse the removed password argument', async () => {
       const key = await generateKeyPair('Ed25519')
 

@@ -25,9 +25,10 @@ export function createImport (client: HTTPRPCClient): KeyAPI['import'] {
       const res = await client.post('key/import', {
         signal,
         searchParams: toUrlSearchParams({
+          ...rest,
           arg: name,
-          format: isPem ? 'pem-pkcs8-cleartext' : undefined,
-          ...rest
+          // an explicit `format: undefined` still gets the default for a string
+          format: rest.format ?? (isPem ? 'pem-pkcs8-cleartext' : undefined)
         }),
         ...(
           await multipartRequest([body], controller, headers)

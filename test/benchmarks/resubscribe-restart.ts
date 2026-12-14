@@ -34,7 +34,12 @@ config('Bootstrap', [])
 async function startDaemon (): Promise<ChildProcess> {
   const daemon = spawn(bin, ['daemon'], { env, stdio: ['ignore', 'pipe', 'ignore'] })
   await new Promise<void>((resolve, reject) => {
-    daemon.stdout?.on('data', (data: Buffer) => { if (data.toString().includes('Daemon is ready')) { resolve() } })
+    // the line may come in pieces
+    let output = ''
+    daemon.stdout?.on('data', (data: Buffer) => {
+      output = (output + data.toString()).slice(-4096)
+      if (output.includes('Daemon is ready')) { resolve() }
+    })
     daemon.once('exit', (code) => { reject(new Error(`the daemon exited with ${code}`)) })
   })
   return daemon
@@ -86,6 +91,13 @@ try {
     topicsBefore: (await client.pubsub.ls()).length
   }
 
+  // only what follows the restart is measured: a subscription lost and recovered while the others were being
+  // opened is not this run's first recovery
+  seen.lost = 0
+  seen.retries = 0
+  seen.recoveries = 0
+  seen.firstRecoveredAt = 0
+  seen.allOpenAt = 0
   await kill(daemon)
   started = performance.now()
   let cpu = process.cpuUsage()
@@ -103,7 +115,8 @@ try {
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   result.recovered = open.size
-  result.firstRecoveredMsAfterReady = Math.round(seen.firstRecoveredAt - readyAt)
+  // -1: none recovered, or not all of them, before the wait was given up
+  result.firstRecoveredMsAfterReady = seen.firstRecoveredAt === 0 ? -1 : Math.round(seen.firstRecoveredAt - readyAt)
   result.allRecoveredMsAfterReady = open.size === subscriptions ? Math.round(seen.allOpenAt - readyAt) : -1
   result.clientCpuMsRecovering = cpuMs(cpu)
   result.failedAttemptsTotal = seen.retries

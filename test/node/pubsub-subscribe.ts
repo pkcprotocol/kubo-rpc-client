@@ -650,6 +650,24 @@ describe('pubsub.subscribe with resubscribe', function () {
     expect(server.requests()).to.equal(3)
   })
 
+  it('does not subscribe with a signal that is already aborted', async () => {
+    const server = await startRestartableServer(open)
+    const ipfs = create({ url: server.url, http2: 'never' })
+    cleanup.push(async () => { await ipfs.close() }, server.down)
+
+    const handler = (): void => {}
+    for (const options of [{}, { resubscribe: quick }]) {
+      const error = await ipfs.pubsub.subscribe('topic', handler, { ...options, signal: AbortSignal.abort() }).then(() => undefined, (err: Error) => err)
+      expect(error?.name).to.equal('AbortError')
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    // the node was not asked, and nothing is held: the handler can be subscribed
+    expect(server.requests()).to.equal(0)
+    await ipfs.pubsub.subscribe('topic', handler)
+    expect(server.requests()).to.equal(1)
+  })
+
   it('still rejects a first subscription the node refuses, and forgets it', async () => {
     const server = await startRestartableServer((_req, res) => {
       res.writeHead(500, { 'content-type': 'application/json' })

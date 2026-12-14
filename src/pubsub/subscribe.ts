@@ -83,6 +83,12 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
     // what is for this client alone never goes to the node
     const { resubscribe, onLost, onRetry, onRecovered, onError, headers, signal: callerSignal, ...nodeOptions } = options
     const backoff = backoffOf(resubscribe)
+    // The tracker listens for the caller's signal to abort, which one that
+    // is aborted already never does: the subscription would be made, and
+    // with `resubscribe` kept, although the caller had ended it.
+    if (callerSignal?.aborted === true) {
+      throw callerSignal.reason ?? new DOMException('This operation was aborted', 'AbortError')
+    }
     // aborted when the subscription is ended on this side: unsubscribe(), or
     // the caller's signal. A subscription that is kept (`resubscribe`) has one
     // signal for all the streams it goes through

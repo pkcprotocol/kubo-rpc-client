@@ -546,6 +546,37 @@ describe('http2', function () {
       server.subscriptions[1].respond({ ':status': 200, 'content-type': 'application/json' })
       await Promise.all([first, second])
     })
+
+    it('fails the subscriptions of a node that went away, those waiting their turn included, without throwing', async () => {
+      const server = await startH2cServer()
+      servers.push(server)
+      const { ipfs } = client(server.url, { maxOpeningSubscriptions: 32 })
+      // the node is known to speak h2c, then goes away
+      await ipfs.id()
+      await server.close()
+      servers.splice(servers.indexOf(server), 1)
+
+      // undici fails every request queued on a connection that cannot be made
+      // in one loop, and asserts that none was added to it meanwhile: a
+      // subscription that waited its turn must not be sent from inside it
+      const thrown: Error[] = []
+      const onUncaught = (err: Error): void => { thrown.push(err) }
+      const listeners = process.listeners('uncaughtException')
+      process.removeAllListeners('uncaughtException')
+      process.on('uncaughtException', onUncaught)
+      try {
+        const results = await Promise.allSettled(Array.from({ length: 200 }, async (_, i) => subscribe(ipfs, `topic-${i}`)))
+        await new Promise(resolve => setTimeout(resolve, 200))
+
+        expect(thrown.map(err => err.message)).to.deep.equal([])
+        expect(results.filter(result => result.status === 'rejected')).to.have.lengthOf(200)
+      } finally {
+        process.off('uncaughtException', onUncaught)
+        for (const listener of listeners) {
+          process.on('uncaughtException', listener)
+        }
+      }
+    })
   })
 
   describe('against Kubo', function () {

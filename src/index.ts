@@ -470,7 +470,9 @@ export interface KuboRPCClient {
    * they do not stay open until the node or the operating system closes them.
    * Requests still running fail, pubsub subscriptions included, and so do
    * requests made afterwards. A dispatcher passed to create() is left alone:
-   * close it yourself.
+   * close it yourself. In every environment, a pubsub subscription kept with
+   * `resubscribe` that was lost is ended, with the request asking for it
+   * again if one is out, and none is asked for again afterwards.
    */
   close(): Promise<void>
 }
@@ -513,6 +515,12 @@ export interface Options {
    * out over HTTP/1.1.
    */
   http2?: 'auto' | 'never'
+  /**
+   * Node.js only, ignored when `dispatcher` is given. At most this many
+   * pubsub subscriptions are being opened at once (sent, and not yet
+   * answered); the rest wait their turn. Default 32.
+   */
+  maxOpeningSubscriptions?: number
 }
 
 export interface IPLDOptions {

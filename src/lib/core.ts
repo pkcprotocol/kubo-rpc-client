@@ -52,7 +52,7 @@ const normalizeOptions = (options: Options | URL | Multiaddr | string = {}): Opt
   // in browsers, createDispatcher() gives none (dispatcher.browser.ts); not
   // gated on isNode, which is false in Electron's main process, where
   // requests still go through undici
-  const dispatcher = opts.dispatcher ?? createDispatcher(url, { http2: opts.http2 })
+  const dispatcher = opts.dispatcher ?? createDispatcher(url, { http2: opts.http2, maxOpeningSubscriptions: opts.maxOpeningSubscriptions })
 
   return {
     ...opts,
@@ -120,12 +120,17 @@ const parseTimeout = (value: string | number): number => {
 }
 
 export interface HTTPRPCClient extends Exclude<HTTP, 'put' | 'get' | 'delete' | 'options'> {
-
+  /**
+   * Aborted when the client is closed
+   */
+  closeSignal?: AbortSignal
 }
 
 export class Client extends HTTP implements HTTPRPCClient {
   // the dispatcher made for this client, not one passed to create()
   readonly #ownDispatcher?: Dispatcher
+  readonly #closing = new AbortController()
+  readonly closeSignal = this.#closing.signal
 
   constructor (options: Options | URL | Multiaddr | string = {}) {
     const passed = typeof options === 'object' && !(options instanceof URL) && !isMultiaddr(options) ? options.dispatcher : undefined
@@ -186,9 +191,11 @@ export class Client extends HTTP implements HTTPRPCClient {
   /**
    * Closes the connections of the dispatcher this client made for itself.
    * Requests still running fail, and so do those made afterwards. A
-   * dispatcher passed to create() is left alone.
+   * dispatcher passed to create() is left alone. A pubsub subscription that
+   * was lost is no longer asked for again.
    */
   async close (): Promise<void> {
+    this.#closing.abort()
     await this.#ownDispatcher?.destroy()
   }
 }

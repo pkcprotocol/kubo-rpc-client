@@ -132,8 +132,49 @@ export interface PubSubSubscribeOptions extends HTTPRPCOptions {
    * subscription is lost (its stream failed, or the node ended it): it is
    * unsubscribed by then and can be subscribed again. A message that cannot
    * be parsed is not fatal, and the subscription goes on.
+   *
+   * With `resubscribe` a lost subscription is not reported here, see `onLost`.
    */
   onError?(err: Error, fatal: boolean): void
+
+  /**
+   * Keeps the subscription when it is lost (the node crashed, restarted or
+   * shut down, the connection dropped, the node ended the stream): it stays
+   * held, so subscribing the same handler again throws, and the client asks
+   * the node for it again until it is open, however long that takes and
+   * whatever the node answers. Only `unsubscribe()`, the `signal` or
+   * `close()` end it.
+   *
+   * Each subscription waits a random time before each attempt, so
+   * subscriptions lost together do not all come back at once: at most
+   * `minDelayMs` (default 250) at first, then at most as long as it has been
+   * lost so far, up to `maxDelayMs` (default 30,000). A node that was away
+   * for 5 seconds has every subscription back within about 5 more. A
+   * subscription the node gives back and ends again sooner than the wait
+   * before it counts as lost since the first time, so a node that keeps
+   * doing that is asked less and less often too.
+   *
+   * A first subscription the node refuses still rejects, and is not kept.
+   */
+  resubscribe?: boolean | { minDelayMs?: number, maxDelayMs?: number }
+
+  /**
+   * With `resubscribe`: the subscription was lost, and is being asked for
+   * again. No message arrives until `onRecovered`.
+   */
+  onLost?(err: Error): void
+
+  /**
+   * With `resubscribe`: an attempt to get a lost subscription back failed.
+   * `attempt` counts the failed attempts since it was lost, from 1.
+   */
+  onRetry?(err: Error, attempt: number): void
+
+  /**
+   * With `resubscribe`: a lost subscription is open again. Messages
+   * published while it was lost are not delivered.
+   */
+  onRecovered?(): void
 
   discover?: boolean
 }

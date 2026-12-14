@@ -646,7 +646,12 @@ export class KuboDispatcher extends Dispatcher {
     return layout.dispatchSubscription(options, hooked(handler, {
       started: () => {
         this.#opening--
-        this.#openWaitingSubscriptions()
+        // Later, not now: a connection that cannot be made fails every
+        // request queued on it in one loop, and undici asserts that none was
+        // added to it meanwhile. A waiting subscription sent from inside that
+        // loop lands on that connection, and the assertion throws where
+        // nothing can catch it.
+        queueMicrotask(() => { this.#openWaitingSubscriptions() })
       }
     }))
   }

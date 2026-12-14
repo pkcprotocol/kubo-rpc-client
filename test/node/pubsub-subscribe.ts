@@ -100,6 +100,27 @@ describe('pubsub.subscribe', function () {
     }
   })
 
+  it('sends none of the client-side options to the node', async () => {
+    const urls: string[] = []
+    const server = await startServer((req, res) => {
+      urls.push(req.url ?? '')
+      streaming(res)
+      res.flushHeaders()
+    })
+    close = server.close
+
+    const handler = (): void => {}
+    await server.ipfs.pubsub.subscribe('topic', handler, {
+      onError: (err, fatal) => { throw new Error(`not sent to the node: ${err.message} ${fatal}`) },
+      headers: { authorization: 'Bearer YOLO' }
+    })
+    await server.ipfs.pubsub.unsubscribe('topic', handler)
+
+    expect(urls).to.have.lengthOf(1)
+    const params = new URL(urls[0], 'http://127.0.0.1').searchParams
+    expect([...params.keys()]).to.deep.equal(['arg'])
+  })
+
   it('resolves once the node answered, before any message', async () => {
     const server = await startServer((_req, res) => {
       streaming(res)

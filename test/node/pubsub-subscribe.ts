@@ -668,6 +668,88 @@ describe('pubsub.subscribe with resubscribe', function () {
     expect(server.requests()).to.equal(1)
   })
 
+  it('leaves the options object it was given as it was, so it can be used again', async () => {
+    const server = await startRestartableServer(open)
+    const ipfs = create({ url: server.url, http2: 'never' })
+    cleanup.push(async () => { await ipfs.close() }, server.down)
+
+    const handler = (): void => {}
+    for (const options of [{}, { resubscribe: quick }]) {
+      await ipfs.pubsub.subscribe('topic', handler, options)
+      expect(options).to.not.have.property('signal')
+      await ipfs.pubsub.unsubscribe('topic', handler)
+      // the subscription that was ended must not be taken for one the caller aborts
+      await ipfs.pubsub.subscribe('topic', handler, options)
+      await ipfs.pubsub.unsubscribe('topic', handler)
+    }
+    expect(server.requests()).to.equal(4)
+  })
+
+  it('rejects with the reason of a signal that is already aborted, whatever it is', async () => {
+    const server = await startRestartableServer(open)
+    const ipfs = create({ url: server.url, http2: 'never' })
+    cleanup.push(async () => { await ipfs.close() }, server.down)
+
+    for (const reason of [null, 'stopped', new Error('stopped')]) {
+      const outcome = await ipfs.pubsub.subscribe('topic', () => {}, { signal: AbortSignal.abort(reason) })
+        .then(() => ({ rejectedWith: 'nothing' as unknown }), (err: unknown) => ({ rejectedWith: err }))
+      expect(outcome.rejectedWith).to.equal(reason)
+    }
+    expect(server.requests()).to.equal(0)
+  })
+
+  it('goes on recovering when an async callback rejects, with no unhandled rejection', async () => {
+    const server = await startRestartableServer(open)
+    const ipfs = create({ url: server.url, http2: 'never' })
+    cleanup.push(async () => { await ipfs.close() }, server.down)
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
+    const listeners = process.listeners('unhandledRejection')
+    process.removeAllListeners('unhandledRejection')
+    process.on('unhandledRejection', onUnhandled)
+    cleanup.push(async () => {
+      process.off('unhandledRejection', onUnhandled)
+      for (const listener of listeners) {
+        process.on('unhandledRejection', listener)
+      }
+    })
+
+    let recovered = 0
+    await ipfs.pubsub.subscribe('topic', () => {}, {
+      resubscribe: quick,
+      onLost: async () => { throw new Error('rejected by onLost') },
+      onRetry: async () => { throw new Error('rejected by onRetry') },
+      onRecovered: async () => { recovered++; throw new Error('rejected by onRecovered') }
+    })
+    await server.down()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    await server.up()
+    await until(() => recovered === 1, 'recovery')
+    // an unhandled rejection is reported after the microtasks that could still handle it
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    expect(unhandled).to.deep.equal([])
+  })
+
+  it('uses its default waits for delays that are no numbers', async () => {
+    const server = await startRestartableServer(open)
+    const ipfs = create({ url: server.url, http2: 'never' })
+    cleanup.push(async () => { await ipfs.close() }, server.down)
+
+    let retries = 0
+    await ipfs.pubsub.subscribe('topic', () => {}, {
+      resubscribe: { minDelayMs: NaN, maxDelayMs: Infinity },
+      onRetry: () => { retries++ }
+    })
+    await server.down()
+    await new Promise(resolve => setTimeout(resolve, 1000))
+
+    // waits of at most 250 ms, then at most the time lost: a handful of attempts in a second. A wait that is
+    // no number is a timer of 1 ms, and hundreds of attempts
+    expect(retries).to.be.within(1, 40)
+  })
+
   it('still rejects a first subscription the node refuses, and forgets it', async () => {
     const server = await startRestartableServer((_req, res) => {
       res.writeHead(500, { 'content-type': 'application/json' })

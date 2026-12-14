@@ -23,13 +23,20 @@ interface Backoff {
   maxDelayMs: number
 }
 
+// the longest wait a timer takes: a longer one fires at once
+const MAX_TIMER_DELAY = 2 ** 31 - 1
+
+// a delay that is no positive, finite number (NaN, Infinity, a string) would be given to a timer as it is
+const delayOr = (value: unknown, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.min(value, MAX_TIMER_DELAY) : fallback
+
 function backoffOf (resubscribe: PubSubSubscribeOptions['resubscribe']): Backoff | undefined {
   if (resubscribe == null || resubscribe === false) {
     return undefined
   }
   const given = resubscribe === true ? {} : resubscribe
-  const minDelayMs = Math.max(1, given.minDelayMs ?? DEFAULT_MIN_DELAY)
-  return { minDelayMs, maxDelayMs: Math.max(minDelayMs, given.maxDelayMs ?? DEFAULT_MAX_DELAY) }
+  const minDelayMs = delayOr(given.minDelayMs, DEFAULT_MIN_DELAY)
+  return { minDelayMs, maxDelayMs: Math.max(minDelayMs, delayOr(given.maxDelayMs, DEFAULT_MAX_DELAY)) }
 }
 
 /**
@@ -38,6 +45,8 @@ function backoffOf (resubscribe: PubSubSubscribeOptions['resubscribe']): Backoff
  * stays up
  */
 interface Trouble {
+  // times of a clock that never goes back (performance.now()): the system's
+  // clock can, and a subscription lost for long would then count as just lost.
   // when it was lost, the first time
   since: number
   // when the node last gave it back, and the limit of the wait before that
@@ -48,7 +57,12 @@ interface Trouble {
 // a callback of the caller must not end the recovery it is told about
 function tell<Args extends unknown[]> (callback: ((...args: Args) => void) | undefined, ...args: Args): void {
   try {
-    callback?.(...args)
+    // an async function may have been passed: its rejection is nobody's to
+    // handle but ours, and unhandled it can end the process
+    const returned: unknown = callback?.(...args)
+    if (returned instanceof Promise) {
+      returned.catch((err) => { log.error('a pubsub subscription callback rejected', err) })
+    }
   } catch (err) {
     log.error('a pubsub subscription callback threw', err)
   }
@@ -87,12 +101,15 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
     // is aborted already never does: the subscription would be made, and
     // with `resubscribe` kept, although the caller had ended it.
     if (callerSignal?.aborted === true) {
-      throw callerSignal.reason ?? new DOMException('This operation was aborted', 'AbortError')
+      // its reason as it is, `null` included; none at all only where signals have no reasons
+      throw callerSignal.reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : callerSignal.reason
     }
     // aborted when the subscription is ended on this side: unsubscribe(), or
     // the caller's signal. A subscription that is kept (`resubscribe`) has one
     // signal for all the streams it goes through
-    const signal = options.signal = subsTracker.subscribe(topic, handler, callerSignal)
+    // kept here, and not written to the caller's options: used again after
+    // unsubscribe(), they would carry this subscription's aborted signal
+    const signal = subsTracker.subscribe(topic, handler, callerSignal)
     const closed = (): boolean => client.closeSignal?.aborted === true
 
     /**
@@ -216,7 +233,7 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
       // the subscription and ends it at once would otherwise be asked again
       // at the shortest wait for as long as it does. The time lost goes on
       // counting from the first loss, and so do the waits.
-      const now = Date.now()
+      const now = performance.now()
       if (trouble == null || now - trouble.reopenedAt >= trouble.reopenedAfterLimit) {
         trouble = { since: now, reopenedAt: now, reopenedAfterLimit: 0 }
       }
@@ -251,13 +268,13 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
         // once it is back no subscription waits longer than the node was gone.
         // (Doubling the limit with each attempt instead lets a subscription
         // that drew a few short waits reach long ones within seconds.)
-        const limit = Math.min(backoff.maxDelayMs, Math.max(backoff.minDelayMs, Date.now() - trouble.since))
+        const limit = Math.min(backoff.maxDelayMs, Math.max(backoff.minDelayMs, performance.now() - trouble.since))
         if (!await wait(Math.random() * limit, signals)) {
           break
         }
         try {
           await open(() => {
-            trouble.reopenedAt = Date.now()
+            trouble.reopenedAt = performance.now()
             trouble.reopenedAfterLimit = limit
             // not when it was ended or closed just as the node answered:
             // its signal is aborted, which ends the response as well

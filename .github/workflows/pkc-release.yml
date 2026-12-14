@@ -9,7 +9,8 @@
 # run releases nothing and the second releases both commits; and when a commit lands while a run is going, that run's
 # push is refused, it publishes nothing, and the run of the newer commit releases the lot. A newer commit that changes
 # only docs starts no run: the release then waits for the next push. If publishing fails after the tag is pushed,
-# re-run the job: a re-run publishes the version its commit was tagged with when npm does not have it.
+# re-run the job: a re-run publishes the version its commit was tagged with when npm does not have it, unless npm has
+# a newer version by then, which contains the commit anyway.
 #
 # Uses npm Trusted Publishing (OIDC): the package's trusted publisher on npmjs.com is this repository and this workflow
 # file, so keep its name. Publishing runs only while the repository variable PKC_PUBLISH is "true"; otherwise, and
@@ -71,8 +72,14 @@ jobs:
           done
           if [ -n "$RELEASED" ]; then
             VERSION="${RELEASED#v}"
+            # every version has the form <upstream>-pkc.<n>, which sort -V puts in release order
+            NEWEST=$({ grep -E '^[0-9]+\.[0-9]+\.[0-9]+-pkc\.[0-9]+$' <<< "$PUBLISHED" || true; echo "$VERSION"; } | sort -V | tail -1)
             if grep -qxF "$VERSION" <<< "$PUBLISHED"; then
               echo "This commit is already released as $RELEASED"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            elif [ "$NEWEST" != "$VERSION" ]; then
+              # publishing it now would move the "latest" tag of npm back to it
+              echo "::notice::This commit is tagged $RELEASED, which npm does not have, but npm has the newer $NEWEST, which contains this commit: publishing nothing."
               echo "release=false" >> "$GITHUB_OUTPUT"
             else
               echo "This commit is tagged $RELEASED but npm does not have it: publishing it"

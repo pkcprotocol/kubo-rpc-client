@@ -40,63 +40,89 @@ async function startDaemon (): Promise<ChildProcess> {
   return daemon
 }
 const kill = async (daemon: ChildProcess): Promise<void> => {
+  if (daemon.exitCode != null || daemon.signalCode != null) {
+    return
+  }
   await new Promise<void>((resolve) => { daemon.once('exit', () => { resolve() }); daemon.kill('SIGKILL') })
 }
 const cpuMs = (since: NodeJS.CpuUsage): number => { const used = process.cpuUsage(since); return Math.round((used.user + used.system) / 1000) }
 const connections = (): number => execFileSync('ss', ['-tnH', 'state', 'established', `dport = :${apiPort}`]).toString().split('\n').filter(Boolean).length
 
-let daemon = await startDaemon()
+let daemon: ChildProcess | undefined
 const client = create({ url: `http://127.0.0.1:${apiPort}/api/v0`, http2 })
-const seen = { lost: 0, retries: 0, recovered: 0, fatal: 0, lastRecoveredAt: 0, firstRecoveredAt: 0 }
+let failed = false
+try {
+  daemon = await startDaemon()
+  // the subscriptions that are open now: one that recovers, is lost again and recovers again counts once
+  const open = new Set<number>()
+  const seen = { lost: 0, retries: 0, recoveries: 0, fatal: 0, allOpenAt: 0, firstRecoveredAt: 0 }
 
-let started = performance.now()
-await Promise.all(Array.from({ length: subscriptions }, async (_value, i) => client.pubsub.subscribe(`bench-${i}`, () => {}, {
-  resubscribe: true,
-  onLost: () => { seen.lost++ },
-  onRetry: () => { seen.retries++ },
-  onRecovered: () => {
-    seen.recovered++
-    seen.lastRecoveredAt = performance.now()
-    if (seen.firstRecoveredAt === 0) { seen.firstRecoveredAt = seen.lastRecoveredAt }
-  },
-  onError: (_err, fatal) => { if (fatal) { seen.fatal++ } }
-})))
-const subscribeMs = Math.round(performance.now() - started)
-const result: Record<string, number | string> = {
-  protocol: http2 === 'auto' ? 'h2c' : 'http/1.1',
-  subscriptions,
-  subscribeMs,
-  connectionsBefore: connections(),
-  topicsBefore: (await client.pubsub.ls()).length
+  let started = performance.now()
+  await Promise.all(Array.from({ length: subscriptions }, async (_value, i) => {
+    await client.pubsub.subscribe(`bench-${i}`, () => {}, {
+      resubscribe: true,
+      onLost: () => {
+        seen.lost++
+        open.delete(i)
+      },
+      onRetry: () => { seen.retries++ },
+      onRecovered: () => {
+        seen.recoveries++
+        open.add(i)
+        const now = performance.now()
+        if (seen.firstRecoveredAt === 0) { seen.firstRecoveredAt = now }
+        if (open.size === subscriptions) { seen.allOpenAt = now }
+      },
+      onError: (_err, fatal) => { if (fatal) { seen.fatal++ } }
+    })
+    open.add(i)
+  }))
+  const subscribeMs = Math.round(performance.now() - started)
+  const result: Record<string, number | string> = {
+    protocol: http2 === 'auto' ? 'h2c' : 'http/1.1',
+    subscriptions,
+    subscribeMs,
+    connectionsBefore: connections(),
+    topicsBefore: (await client.pubsub.ls()).length
+  }
+
+  await kill(daemon)
+  started = performance.now()
+  let cpu = process.cpuUsage()
+  await new Promise(resolve => setTimeout(resolve, downMs))
+  result.downMs = downMs
+  result.lostWhileDown = subscriptions - open.size
+  result.failedAttemptsWhileDown = seen.retries
+  result.clientCpuMsWhileDown = cpuMs(cpu)
+
+  cpu = process.cpuUsage()
+  daemon = await startDaemon()
+  const readyAt = performance.now()
+  while (open.size < subscriptions) {
+    if (performance.now() - readyAt > 300_000) { break }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  result.recovered = open.size
+  result.firstRecoveredMsAfterReady = Math.round(seen.firstRecoveredAt - readyAt)
+  result.allRecoveredMsAfterReady = open.size === subscriptions ? Math.round(seen.allOpenAt - readyAt) : -1
+  result.clientCpuMsRecovering = cpuMs(cpu)
+  result.failedAttemptsTotal = seen.retries
+  result.lossesTotal = seen.lost
+  result.recoveriesTotal = seen.recoveries
+  result.fatalErrors = seen.fatal
+  result.connectionsAfter = connections()
+  result.topicsAfter = (await client.pubsub.ls()).length
+
+  console.log(JSON.stringify(result, null, 2))
+} catch (err) {
+  failed = true
+  console.error(err)
+} finally {
+  // whatever failed, the daemon is not left running, nor its repo behind
+  await client.close().catch(() => {})
+  if (daemon != null) {
+    await kill(daemon)
+  }
+  rmSync(repo, { recursive: true, force: true })
 }
-
-await kill(daemon)
-started = performance.now()
-let cpu = process.cpuUsage()
-await new Promise(resolve => setTimeout(resolve, downMs))
-result.downMs = downMs
-result.lostWhileDown = seen.lost
-result.failedAttemptsWhileDown = seen.retries
-result.clientCpuMsWhileDown = cpuMs(cpu)
-
-cpu = process.cpuUsage()
-daemon = await startDaemon()
-const readyAt = performance.now()
-while (seen.recovered < subscriptions) {
-  if (performance.now() - readyAt > 300_000) { break }
-  await new Promise(resolve => setTimeout(resolve, 20))
-}
-result.recovered = seen.recovered
-result.firstRecoveredMsAfterReady = Math.round(seen.firstRecoveredAt - readyAt)
-result.allRecoveredMsAfterReady = Math.round(seen.lastRecoveredAt - readyAt)
-result.clientCpuMsRecovering = cpuMs(cpu)
-result.failedAttemptsTotal = seen.retries
-result.fatalErrors = seen.fatal
-result.connectionsAfter = connections()
-result.topicsAfter = (await client.pubsub.ls()).length
-
-console.log(JSON.stringify(result, null, 2))
-await client.close()
-await kill(daemon)
-rmSync(repo, { recursive: true, force: true })
-process.exit(0)
+process.exit(failed ? 1 : 0)

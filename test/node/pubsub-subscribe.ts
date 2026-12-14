@@ -467,6 +467,47 @@ describe('pubsub.subscribe with resubscribe', function () {
     await until(() => recovered === 1, 'recovery once the node accepts again')
   })
 
+  it('asks less and less often of a node that gives the subscription and ends it at once', async () => {
+    // the longest wait each time, so the test does not depend on chance
+    const random = Math.random
+    Math.random = () => 1
+    cleanup.push(async () => { Math.random = random })
+    // a node, or a proxy in front of one, that answers and then ends the stream
+    const flapping: Answer = (_req, res) => {
+      streaming(res)
+      res.flushHeaders()
+      setTimeout(() => { res.end() }, 5)
+    }
+    const server = await startRestartableServer(flapping)
+    const ipfs = create({ url: server.url, http2: 'never' })
+    cleanup.push(async () => { await ipfs.close() }, server.down)
+
+    const seen = { lost: 0, recovered: 0 }
+    await ipfs.pubsub.subscribe('topic', () => {}, {
+      resubscribe: { minDelayMs: 10, maxDelayMs: 200 },
+      onLost: () => { seen.lost++ },
+      onRecovered: () => { seen.recovered++ }
+    })
+    await new Promise(resolve => setTimeout(resolve, 2000))
+
+    // waits of 10, 20, 40, 80, 160 ms, then 200 ms each: about 14 requests in
+    // 2 s. Starting again from 10 ms after every reopening makes over 100
+    expect(server.requests()).to.be.within(8, 25)
+    expect(seen.recovered).to.be.greaterThan(5)
+
+    // once a stream has stayed up, the next loss is a new one: asked for again at once
+    server.setAnswer(open)
+    const recoveredBefore = seen.recovered
+    await until(() => seen.recovered > recoveredBefore, 'a stream that stays')
+    const stable = seen.recovered
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(seen.recovered).to.equal(stable)
+    const droppedAt = Date.now()
+    server.drop()
+    await until(() => seen.recovered === stable + 1, 'recovery after a stream that stayed')
+    expect(Date.now() - droppedAt).to.be.below(120)
+  })
+
   it('stops recovering when unsubscribed, and tells nothing more', async () => {
     const server = await startRestartableServer(open)
     const ipfs = create({ url: server.url, http2: 'never' })

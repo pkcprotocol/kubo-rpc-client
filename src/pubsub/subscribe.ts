@@ -32,6 +32,19 @@ function backoffOf (resubscribe: PubSubSubscribeOptions['resubscribe']): Backoff
   return { minDelayMs, maxDelayMs: Math.max(minDelayMs, given.maxDelayMs ?? DEFAULT_MAX_DELAY) }
 }
 
+/**
+ * What a kept subscription has been through since it was first lost: the
+ * waits before each attempt grow with the time since then, until a stream
+ * stays up
+ */
+interface Trouble {
+  // when it was lost, the first time
+  since: number
+  // when the node last gave it back, and the limit of the wait before that
+  reopenedAt: number
+  reopenedAfterLimit: number
+}
+
 // a callback of the caller must not end the recovery it is told about
 function tell<Args extends unknown[]> (callback: ((...args: Args) => void) | undefined, ...args: Args): void {
   try {
@@ -180,6 +193,7 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
      * subscription stays held, and is asked for again until the node gives
      * it, or until it is ended on this side or the client is closed.
      */
+    let trouble: Trouble | undefined
     const lose = (err: Error): void => {
       if (backoff == null) {
         subsTracker.end(topic, signal)
@@ -191,11 +205,20 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
         subsTracker.end(topic, signal)
         return
       }
+      // A stream that stayed up for less than the wait that preceded it has
+      // not ended the trouble: a node, or a proxy in front of one, that gives
+      // the subscription and ends it at once would otherwise be asked again
+      // at the shortest wait for as long as it does. The time lost goes on
+      // counting from the first loss, and so do the waits.
+      const now = Date.now()
+      if (trouble == null || now - trouble.reopenedAt >= trouble.reopenedAfterLimit) {
+        trouble = { since: now, reopenedAt: now, reopenedAfterLimit: 0 }
+      }
       tell(onLost, err)
-      void recover(backoff)
+      void recover(backoff, trouble)
     }
 
-    const recover = async (backoff: Backoff): Promise<void> => {
+    const recover = async (backoff: Backoff, trouble: Trouble): Promise<void> => {
       // close() ends a subscription that is being recovered, wherever it is:
       // waiting for its next attempt, or with a request out that the node has
       // not answered. The dispatcher may not be the client's to close (one
@@ -206,16 +229,15 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
       const endOnClose = (): void => { subsTracker.end(topic, signal) }
       client.closeSignal?.addEventListener('abort', endOnClose)
       try {
-        await retry(backoff)
+        await retry(backoff, trouble)
       } finally {
         // not kept on a signal that outlives every recovery
         client.closeSignal?.removeEventListener('abort', endOnClose)
       }
     }
 
-    const retry = async (backoff: Backoff): Promise<void> => {
+    const retry = async (backoff: Backoff, trouble: Trouble): Promise<void> => {
       const signals = client.closeSignal != null ? [signal, client.closeSignal] : [signal]
-      const lostAt = Date.now()
       for (let attempt = 0; ; attempt++) {
         // A random wait, so subscriptions lost together do not come back
         // together, of at most the time the subscription has been lost so
@@ -223,12 +245,14 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
         // once it is back no subscription waits longer than the node was gone.
         // (Doubling the limit with each attempt instead lets a subscription
         // that drew a few short waits reach long ones within seconds.)
-        const delay = Math.random() * Math.min(backoff.maxDelayMs, Math.max(backoff.minDelayMs, Date.now() - lostAt))
-        if (!await wait(delay, signals)) {
+        const limit = Math.min(backoff.maxDelayMs, Math.max(backoff.minDelayMs, Date.now() - trouble.since))
+        if (!await wait(Math.random() * limit, signals)) {
           break
         }
         try {
           await open(() => {
+            trouble.reopenedAt = Date.now()
+            trouble.reopenedAfterLimit = limit
             // not when it was ended or closed just as the node answered:
             // its signal is aborted, which ends the response as well
             if (!signal.aborted) {

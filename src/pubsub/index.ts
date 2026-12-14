@@ -149,7 +149,10 @@ export interface PubSubSubscribeOptions extends HTTPRPCOptions {
    * subscriptions lost together do not all come back at once: at most
    * `minDelayMs` (default 250) at first, then at most as long as it has been
    * lost so far, up to `maxDelayMs` (default 30,000). A node that was away
-   * for 5 seconds has every subscription back within about 5 more.
+   * for 5 seconds has every subscription back within about 5 more. A
+   * subscription the node gives back and ends again sooner than the wait
+   * before it counts as lost since the first time, so a node that keeps
+   * doing that is asked less and less often too.
    *
    * A first subscription the node refuses still rejects, and is not kept.
    */

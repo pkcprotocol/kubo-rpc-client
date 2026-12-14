@@ -3,11 +3,13 @@
 # upstream release the branch is built on) and <n> is one more than the last v<upstream>-pkc.* tag or version on npm,
 # whichever is higher.
 #
-# A run releases the tip of pkc, not the commit that started it, and it pushes the version commit and the tag back to
-# pkc before it publishes (a push made with GITHUB_TOKEN starts no workflow). So of two pushes in a row the first run
-# releases both commits and the second finds the tip already tagged; and when a commit lands while a run is going,
-# that run's push is refused, it publishes nothing, and the run of the newer commit releases the lot. If publishing
-# fails after the tag is pushed, re-run the job: a re-run publishes the tagged version that npm does not have yet.
+# A run releases only the commit that started it, and only while that commit is the tip of pkc: npm's provenance
+# names that commit as the source, so a run must not publish any other. It pushes the version commit and the tag back
+# to pkc before it publishes (a push made with GITHUB_TOKEN starts no workflow). So of two pushes in a row the first
+# run releases nothing and the second releases both commits; and when a commit lands while a run is going, that run's
+# push is refused, it publishes nothing, and the run of the newer commit releases the lot. A newer commit that changes
+# only docs starts no run: the release then waits for the next push. If publishing fails after the tag is pushed,
+# re-run the job: a re-run publishes the version its commit was tagged with when npm does not have it.
 #
 # Uses npm Trusted Publishing (OIDC): the package's trusted publisher on npmjs.com is this repository and this workflow
 # file, so keep its name. Publishing runs only while the repository variable PKC_PUBLISH is "true"; otherwise, and
@@ -37,10 +39,8 @@ jobs:
       contents: write
       id-token: write
     steps:
-      # an explicit ref checks out the tip of the branch rather than the commit that started the run
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
           fetch-depth: 0
       # Node 24 ships an npm that supports Trusted Publishing
       - uses: actions/setup-node@v4
@@ -61,18 +61,30 @@ jobs:
           PKG=$(node -p 'require("./package.json").name')
           # asked of the registry itself: a version that was published without its tag reaching pkc is still taken
           PUBLISHED=$(curl -fsS --retry 3 "https://registry.npmjs.org/${PKG/\//%2f}" | node -e 'let s = ""; process.stdin.on("data", d => { s += d }).on("end", () => console.log(Object.keys(JSON.parse(s).versions).join("\n")))')
-          EXISTING=$(git tag --points-at HEAD --list "v${UPSTREAM}-pkc.*" | head -1)
-          if [ -n "$EXISTING" ]; then
-            VERSION="${EXISTING#v}"
-            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && ! grep -qxF "$VERSION" <<< "$PUBLISHED"; then
-              echo "This commit is tagged $EXISTING but npm does not have it: publishing it"
+          HEAD_SHA=$(git rev-parse HEAD)
+          # the tag of this commit's release is on the version commit, the child of this commit
+          RELEASED=""
+          for TAG in $(git tag --list "v${UPSTREAM}-pkc.*"); do
+            if [ "$(git rev-parse -q --verify "$TAG~1" || true)" = "$HEAD_SHA" ] || [ "$(git rev-parse "$TAG^{commit}")" = "$HEAD_SHA" ]; then
+              RELEASED="$TAG"
+            fi
+          done
+          if [ -n "$RELEASED" ]; then
+            VERSION="${RELEASED#v}"
+            if grep -qxF "$VERSION" <<< "$PUBLISHED"; then
+              echo "This commit is already released as $RELEASED"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "This commit is tagged $RELEASED but npm does not have it: publishing it"
               echo "version=$VERSION" >> "$GITHUB_OUTPUT"
               echo "tagged=true" >> "$GITHUB_OUTPUT"
               echo "release=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "This commit is already released as $EXISTING"
-              echo "release=false" >> "$GITHUB_OUTPUT"
             fi
+            exit 0
+          fi
+          if [ "$(git ls-remote origin refs/heads/pkc | cut -f1)" != "$HEAD_SHA" ]; then
+            echo "::notice::This commit is not the tip of pkc, so this run releases nothing: the run of the tip releases it."
+            echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           LAST=$({ git tag --list "v${UPSTREAM}-pkc.*" | sed 's/^v//'; echo "$PUBLISHED"; } | sed -n "s/^${UPSTREAM}-pkc\.\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
@@ -87,19 +99,18 @@ jobs:
           TAGGED: ${{ steps.next.outputs.tagged }}
         run: |
           set -euo pipefail
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
           if [ "$TAGGED" != "true" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            BASE=$(git rev-parse HEAD)
-            npm version "$VERSION" --no-git-tag-version --allow-same-version
             git add package.json
             git diff --cached --quiet || git commit -m "chore(release): $VERSION [skip ci]"
             git tag "v$VERSION"
             # the commit and the tag go up together or not at all, and before npm has anything: a refused push then
             # costs no version number
             if ! git push --atomic origin HEAD:pkc "v$VERSION"; then
-              if [ "$(git ls-remote origin refs/heads/pkc | cut -f1)" != "$BASE" ]; then
-                echo "::warning::pkc moved during this run, so $VERSION was not published. The run of the newer commit releases this one too; if that push started none (it changed only docs), re-run this job."
+              if [ "$(git ls-remote origin refs/heads/pkc | cut -f1)" != "$GITHUB_SHA" ]; then
+                echo "::warning::pkc moved during this run, so $VERSION was not published. The run of the newer commit releases this one too; if that push started none (it changed only docs), the release waits for the next push."
                 exit 0
               fi
               exit 1

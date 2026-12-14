@@ -1,12 +1,47 @@
+# Checks the PR title, which becomes the squashed commit message and decides the release.
+#
+# Upstream calls ipdxco's reusable workflow on `pull_request_target`, an event GitHub
+# no longer starts on public repositories without an Actions policy, so that workflow
+# never ran. Reading a title needs no more than `pull_request` gives.
 name: Semantic PR
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
+      - reopened
       - synchronize
+
+permissions:
+  pull-requests: read
 
 jobs:
   main:
-    uses: ipdxco/unified-github-workflows/.github/workflows/reusable-semantic-pull-request.yml@v1
+    name: Validate PR title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            chore
+            docs
+            deps
+            test
+            refactor
+            ci
+          requireScope: false
+
+      - name: Check PR title length
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ "${#TITLE}" -gt 100 ]
+          then
+            echo "PR title is too long (more than 100 characters)"
+            exit 1
+          fi

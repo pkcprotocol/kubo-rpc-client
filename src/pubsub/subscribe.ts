@@ -196,6 +196,24 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
     }
 
     const recover = async (backoff: Backoff): Promise<void> => {
+      // close() ends a subscription that is being recovered, wherever it is:
+      // waiting for its next attempt, or with a request out that the node has
+      // not answered. The dispatcher may not be the client's to close (one
+      // passed to create(), or a browser's fetch), and then nothing else
+      // would end that request: its answer would be taken for a recovery, of
+      // a client that was closed. Ending the subscription aborts its signal,
+      // and the request with it.
+      const endOnClose = (): void => { subsTracker.end(topic, signal) }
+      client.closeSignal?.addEventListener('abort', endOnClose)
+      try {
+        await retry(backoff)
+      } finally {
+        // not kept on a signal that outlives every recovery
+        client.closeSignal?.removeEventListener('abort', endOnClose)
+      }
+    }
+
+    const retry = async (backoff: Backoff): Promise<void> => {
       const signals = client.closeSignal != null ? [signal, client.closeSignal] : [signal]
       const lostAt = Date.now()
       for (let attempt = 0; ; attempt++) {
@@ -210,7 +228,13 @@ export function createSubscribe (client: HTTPRPCClient, subsTracker: Subscriptio
           break
         }
         try {
-          await open(() => { tell(onRecovered) })
+          await open(() => {
+            // not when it was ended or closed just as the node answered:
+            // its signal is aborted, which ends the response as well
+            if (!signal.aborted) {
+              tell(onRecovered)
+            }
+          })
           return
         } catch (err: any) {
           if (signal.aborted || closed()) {

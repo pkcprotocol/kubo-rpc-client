@@ -1,5 +1,6 @@
 import http from 'node:http'
 import { expect } from 'aegir/chai'
+import { Agent } from 'undici'
 import { create } from '../../src/index.ts'
 import type { KuboRPCClient } from '../../src/index.ts'
 
@@ -558,6 +559,54 @@ describe('pubsub.subscribe with resubscribe', function () {
 
     expect(events).to.deep.equal(eventsThen)
     expect(server.requests()).to.equal(1)
+  })
+
+  it('gives up an attempt the node has not answered yet when the client is closed, even with a dispatcher that is not its own', async () => {
+    // close() leaves a dispatcher passed to create() alone, as a browser's fetch: nothing ends the request but the client
+    const held: http.ServerResponse[] = []
+    let aborted = 0
+    const server = await startRestartableServer(open)
+    const dispatcher = new Agent()
+    const ipfs = create({ url: server.url, dispatcher })
+    cleanup.push(async () => { await dispatcher.destroy() }, server.down)
+
+    const events: string[] = []
+    const messages: string[] = []
+    const handler = (msg: { data: Uint8Array }): void => { messages.push(new TextDecoder().decode(msg.data)) }
+    await ipfs.pubsub.subscribe('topic', handler, {
+      resubscribe: quick,
+      onLost: () => { events.push('lost') },
+      onRetry: () => { events.push('retry') },
+      onRecovered: () => { events.push('recovered') },
+      onError: () => { events.push('error') }
+    })
+    // the node takes the next request and does not answer it
+    server.setAnswer((_req, res) => {
+      held.push(res)
+      // the connection went before the response was ended
+      res.on('close', () => { if (!res.writableEnded) { aborted++ } })
+    })
+    server.drop()
+    await until(() => held.length === 1, 'the attempt to reach the node')
+    expect(events).to.deep.equal(['lost'])
+
+    await ipfs.close()
+    await until(() => aborted === 1, 'the client to give the attempt up')
+
+    // an answer that comes after all is not taken for a recovery
+    if (!held[0].destroyed) {
+      streaming(held[0])
+      held[0].write(JSON.stringify({ from: '12D3KooWHFKTMzwerBtsVmtz4ZZEQy2heafxzWw6wNn5PPYkBxJ5', data: 'uaGVsbG8', seqno: 'uAQ', topicIDs: ['udG9waWM'] }) + '\n')
+    }
+    await new Promise(resolve => setTimeout(resolve, 300))
+
+    expect(events).to.deep.equal(['lost'])
+    expect(messages).to.be.empty()
+    expect(server.requests()).to.equal(2)
+    // it is no longer held: the same handler can be subscribed anew
+    server.setAnswer(open)
+    await ipfs.pubsub.subscribe('topic', handler)
+    expect(server.requests()).to.equal(3)
   })
 
   it('still rejects a first subscription the node refuses, and forgets it', async () => {

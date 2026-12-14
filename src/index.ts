@@ -471,7 +471,8 @@ export interface KuboRPCClient {
    * Requests still running fail, pubsub subscriptions included, and so do
    * requests made afterwards. A dispatcher passed to create() is left alone:
    * close it yourself. In every environment, a pubsub subscription kept with
-   * `resubscribe` is no longer asked for again once it is lost.
+   * `resubscribe` that was lost is ended, with the request asking for it
+   * again if one is out, and none is asked for again afterwards.
    */
   close(): Promise<void>
 }

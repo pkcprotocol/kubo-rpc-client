@@ -323,7 +323,17 @@ async function startRestartableServer (answer: Answer): Promise<{ url: string, r
     requests++
     current(req, res)
   })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  // rejects when the port cannot be bound (another process took it while the node was away), where an
+  // unhandled 'error' event would end the test process
+  const listen = async (port: number): Promise<void> => new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => { reject(err) }
+    server.once('error', onError)
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', onError)
+      resolve()
+    })
+  })
+  await listen(0)
   const address = server.address()
   if (address == null || typeof address === 'string') {
     throw new Error('no port')
@@ -340,7 +350,7 @@ async function startRestartableServer (answer: Answer): Promise<{ url: string, r
       await new Promise<void>(resolve => server.close(() => { resolve() }))
     },
     up: async () => {
-      await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve))
+      await listen(port)
     },
     // ends every open response, as a node that lost the connection would
     drop: () => { server.closeAllConnections() },
@@ -482,8 +492,8 @@ describe('pubsub.subscribe with resubscribe', function () {
     const ipfs = create({ url: server.url, http2: 'never' })
     cleanup.push(async () => { await ipfs.close() }, server.down)
 
-    const seen = { lost: 0, recovered: 0 }
-    await ipfs.pubsub.subscribe('topic', () => {}, {
+    const seen = { lost: 0, recovered: 0, stable: false }
+    await ipfs.pubsub.subscribe('topic', (msg) => { seen.stable = seen.stable || new TextDecoder().decode(msg.data) === 'stable' }, {
       resubscribe: { minDelayMs: 10, maxDelayMs: 200 },
       onLost: () => { seen.lost++ },
       onRecovered: () => { seen.recovered++ }
@@ -496,9 +506,13 @@ describe('pubsub.subscribe with resubscribe', function () {
     expect(seen.recovered).to.be.greaterThan(5)
 
     // once a stream has stayed up, the next loss is a new one: asked for again at once
-    server.setAnswer(open)
-    const recoveredBefore = seen.recovered
-    await until(() => seen.recovered > recoveredBefore, 'a stream that stays')
+    // A request the node took while it was still ending every stream may be answered after this, and its
+    // recovery must not be taken for the stream that stays: that one says so, in a message
+    server.setAnswer((_req, res) => {
+      streaming(res)
+      res.write(JSON.stringify({ from: '12D3KooWHFKTMzwerBtsVmtz4ZZEQy2heafxzWw6wNn5PPYkBxJ5', data: 'uc3RhYmxl', seqno: 'uAQ', topicIDs: ['udG9waWM'] }) + '\n')
+    })
+    await until(() => seen.stable, 'a stream that stays')
     const stable = seen.recovered
     await new Promise(resolve => setTimeout(resolve, 500))
     expect(seen.recovered).to.equal(stable)

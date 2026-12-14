@@ -17,6 +17,7 @@ import type { LoadHasherFn } from './lib/multihashes.ts'
 import type { LogAPI } from './log/index.ts'
 import type { NameAPI } from './name/index.ts'
 import type { ObjectAPI } from './object/index.ts'
+import type { P2PAPI } from './p2p/index.ts'
 import type { PinAPI } from './pin/index.ts'
 import type { ProvideAPI } from './provide/index.ts'
 import type { PubSubAPI } from './pubsub/index.ts'
@@ -330,6 +331,7 @@ export interface KuboRPCClient {
   log: LogAPI
   name: NameAPI
   object: ObjectAPI
+  p2p: P2PAPI
   pin: PinAPI
   pubsub: PubSubAPI
   refs: RefsAPI
@@ -569,6 +571,7 @@ export * from './key/index.ts'
 export * from './log/index.ts'
 export * from './name/index.ts'
 export * from './object/index.ts'
+export * from './p2p/index.ts'
 export * from './pin/index.ts'
 export * from './pubsub/index.ts'
 export * from './refs/index.ts'

@@ -1,3 +1,26 @@
+> [!NOTE]
+> **This is the pkcprotocol build of kubo-rpc-client**, published as [`@pkcprotocol/kubo-rpc-client`](https://www.npmjs.com/package/@pkcprotocol/kubo-rpc-client).
+>
+> Why it exists: [pkc-js](https://github.com/pkcprotocol/pkc-js) needs client-side changes that upstream has not released. Upstream [ipfs/js-kubo-rpc-client](https://github.com/ipfs/js-kubo-rpc-client) has had no release since v7.1.0 (June 2026), and Shipyard's IPFS maintenance ended on 2026-09-30 (see "Maintainer Info" in the [Kubo README](https://github.com/ipfs/kubo#readme)). The main change is HTTP/2 to Kubo: one node subscribing to many pubsub topics runs out of local TCP ports over HTTP/1.1, at about 28,000 subscriptions on Linux ([pkc-js#670](https://github.com/pkcprotocol/pkc-js/issues/670)). It pairs with [pkcprotocol/kubo](https://github.com/pkcprotocol/kubo), which serves cleartext HTTP/2 (h2c) on the RPC port.
+>
+> Branches: `pkc` (default) is an upstream release tag plus the patches below. `main` follows upstream untouched.
+>
+> Rules: every patch is also proposed upstream, and is dropped here once an upstream release has it. Versions are `<upstream>-pkc.<n>`, and a new one is published to npm on every push to `pkc` that changes more than Markdown.
+>
+> | Patch | Upstream |
+> |---|---|
+> | Tests run against `@pkcprotocol/kubo` (Kubo 0.43) instead of `kubo` (0.38), skipping the 5 interface tests whose Kubo behaviour changed | fork only |
+> | Requests go through a dispatcher of each client's own: with no `dispatcher` passed, an undici `Agent` with no body timeout; new `dispatcher` option, `agent` deprecated; `timeout` now applies ([#381](https://github.com/ipfs/js-kubo-rpc-client/issues/381)) | [ipfs/js-kubo-rpc-client#382](https://github.com/ipfs/js-kubo-rpc-client/pull/382) |
+> | HTTP/2 to Kubo: the client probes the node once (h2c for `http:`, ALPN for `https:`), keeps the answer (a node that gives none is asked again on the next request), puts pubsub subscriptions on connections of their own filled to the server's stream limit (100 if it announces none, 1,000 at most), opens at most 32 subscriptions at once, and relies on undici's PING to close dead connections; new `http2` option ([pkc-js#670](https://github.com/pkcprotocol/pkc-js/issues/670)) | upstream PR to come |
+> | `pubsub.subscribe()` resolves once the node has subscribed (after a second with no answer in Firefox, whose fetch waits for the first message) and rejects when the node refuses (in Firefox, a refusal that comes after that second goes to `onError` as fatal instead); a subscription that ends without `unsubscribe()` (the node ended it, its `X-Stream-Error` trailer, a dropped connection) is reported to `onError` as fatal, so it can be subscribed again | [ipfs/js-kubo-rpc-client#383](https://github.com/ipfs/js-kubo-rpc-client/pull/383) |
+> | `close()` closes the connections of the dispatcher the client made for itself, which otherwise stay open until the node closes them ([pkc-js#701](https://github.com/pkcprotocol/pkc-js/pull/701)) | [ipfs/js-kubo-rpc-client#384](https://github.com/ipfs/js-kubo-rpc-client/pull/384) |
+> | No request carries client-side options in its query string: callbacks (`pubsub.subscribe()` sent the source code of `onError` as `on-error=`) and `headers` (sent as `headers=[object Object]`) are left out ([#6](https://github.com/pkcprotocol/kubo-rpc-client/issues/6)) | [ipfs/js-kubo-rpc-client#385](https://github.com/ipfs/js-kubo-rpc-client/pull/385) |
+> | `electron-fetch` is no longer a dependency: nothing has imported it since Node.js and Electron's main process use undici's `fetch` ([#5](https://github.com/pkcprotocol/kubo-rpc-client/issues/5)) | [ipfs/js-kubo-rpc-client#386](https://github.com/ipfs/js-kubo-rpc-client/pull/386) |
+>
+> Not detected: a subscription whose handler inside Kubo is stuck, with its connection still open and answering, delivers no more messages and reports nothing. Detecting that needs a heartbeat from Kubo.
+>
+> Bugs in this build: [pkcprotocol/kubo-rpc-client issues](https://github.com/pkcprotocol/kubo-rpc-client/issues).
+
 ## Kubo RPC Client
 
 <h3 align="center">JavaScript client library for the Kubo RPC API</h3>
@@ -26,7 +49,7 @@
 # Install
 
 ```console
-$ npm i kubo-rpc-client
+$ npm i @pkcprotocol/kubo-rpc-client
 ```
 
 ## Browser `<script>` tag
@@ -72,7 +95,10 @@ Alternatively it can be an object which may have the following keys:
 | host     | `String`                                                             | `'localhost'`                                    | The host to used (ignored if url is specified)                                                                 |
 | port     | `number`                                                             | `5001`                                           | The port to used (ignored if url is specified)                                                                 |
 | path     | `String`                                                             | `'api/v0'`                                       | The path to used (ignored if url is specified)                                                                 |
-| agent    | [http.Agent](https://nodejs.org/api/http.html#http_class_http_agent) | `http.Agent({ keepAlive: true, maxSockets: 6 })` | An `http.Agent` used to control client behaviour (node.js only)                                                |
+| timeout  | `number` or `String`                                                 | none                                             | Ends a request that takes longer, in ms or as a duration such as `'30s'`: until its response body has been read, or for a streamed response (such as a pubsub subscription, or `cat`) until its headers arrive. In browsers a pubsub subscription is not bounded by it, since Firefox resolves a stream only on its first data and a topic may stay quiet. A value longer than about 24.8 days (such as `Infinity`) is no timeout |
+| dispatcher | [undici `Dispatcher`](https://undici.nodejs.org/#/docs/api/Dispatcher) | one of the client's own, with no body timeout, that talks HTTP/2 when the node does (see `http2`) | Sends every request of the client (Node.js only). A dispatcher passed here is used as it is: no probe is made, its own timeouts apply, and a body timeout ends a pubsub subscription that stays silent longer |
+| http2    | `'auto'` or `'never'`                                                | `'auto'`                                         | With `'auto'`, the client asks the node once which protocol it talks (h2c for `http:`, ALPN for `https:`) and uses HTTP/2 when it does: pubsub subscriptions then share connections, up to the node's stream limit (100 if it announces none, 1,000 at most), instead of taking one each. The answer is kept; a node that gives none (refused, closed without a reply, or silent for 5 s) is asked again on the next request, and the requests that waited use HTTP/1.1. `'never'` keeps HTTP/1.1 (Node.js only) |
+| agent    | [http.Agent](https://nodejs.org/api/http.html#http_class_http_agent) |                                                  | Deprecated, has no effect: requests are sent with `fetch`. Use `dispatcher`                                     |
 
 #### Returns
 
@@ -116,6 +142,10 @@ All core API methods take *additional* `options` specific to the HTTP API:
 - `ipfs.getEndpointConfig()`
 
 Call this on your client instance to return an object containing the `host`, `port`, `protocol` and `api-path`.
+
+- `ipfs.close()`
+
+Closes the connections of the dispatcher the client made for itself (Node.js only, does nothing in browsers). Requests still running fail, pubsub subscriptions included, and so do requests made afterwards. A `dispatcher` passed to the constructor is left alone: close it yourself.
 
 ### Static Types and Utils
 

@@ -1,0 +1,79 @@
+# Publishes @pkcprotocol/kubo-rpc-client on every push to the pkc branch, the way pkc-js releases on every push to
+# master. The version is <upstream>-pkc.<n>: <upstream> is the version in package.json without its -pkc suffix (the
+# upstream release the branch is built on) and <n> is one more than the last v<upstream>-pkc.* tag. After publishing
+# it pushes the version commit and the tag back to pkc (a push made with GITHUB_TOKEN starts no workflow).
+#
+# Uses npm Trusted Publishing (OIDC): the package's trusted publisher on npmjs.com is this repository and this workflow
+# file, so keep its name. Publishing runs only while the repository variable PKC_PUBLISH is "true"; otherwise, and
+# when started by hand, it only builds and tests.
+#
+# Pull requests into pkc run upstream's own workflow (js-test-and-release.yml).
+name: PKC release
+
+on:
+  push:
+    branches:
+      - pkc
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+
+# one release at a time, never cancelled, so that two pushes cannot take the same number
+concurrency:
+  group: pkc-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Node 24 ships an npm that supports Trusted Publishing
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: npm run test:node
+      - name: Next version
+        id: next
+        run: |
+          set -euo pipefail
+          UPSTREAM=$(node -p 'require("./package.json").version.replace(/-pkc\.\d+$/, "")')
+          case "$UPSTREAM" in
+            ""|*-*) echo "::error::package.json has no release version ($UPSTREAM): the pkc branch must be built on an upstream release tag"; exit 1 ;;
+          esac
+          EXISTING=$(git tag --points-at HEAD --list "v${UPSTREAM}-pkc.*" | head -1)
+          if [ -n "$EXISTING" ]; then
+            echo "This commit is already released as $EXISTING"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LAST=$(git tag --list "v${UPSTREAM}-pkc.*" | sed "s/^v${UPSTREAM}-pkc\.//" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          VERSION="${UPSTREAM}-pkc.$(( ${LAST:--1} + 1 ))"
+          echo "Next version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        if: github.event_name == 'push' && vars.PKC_PUBLISH == 'true' && steps.next.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          # every version is a "-pkc.N" prerelease to npm, which then needs a tag
+          npm publish --access public --tag latest --provenance
+          git add package.json
+          git diff --cached --quiet || git commit -m "chore(release): $VERSION [skip ci]"
+          git tag "v$VERSION"
+          git push origin HEAD:pkc
+          git push origin "v$VERSION"

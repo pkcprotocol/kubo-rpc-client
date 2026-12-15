@@ -1,4 +1,4 @@
-import kubo from 'kubo'
+import kubo from '@pkcprotocol/kubo'
 import { isWindows, isFirefox, isChrome } from './constants.ts'
 import * as tests from './interface-tests/src/index.ts'
 import { factory } from './utils/factory.ts'
@@ -36,7 +36,14 @@ function executeTests (commonFactory: Factory<KuboNode>): void {
 
   tests.bitswap(commonFactory)
 
-  tests.block(commonFactory)
+  tests.block(commonFactory, {
+    skip: [
+      {
+        name: 'should fail to put a big block',
+        reason: 'pkcprotocol: Kubo 0.43 accepts blocks of this size (upstream tests run on Kubo 0.38)'
+      }
+    ]
+  })
 
   tests.bootstrap(commonFactory)
 
@@ -139,7 +146,14 @@ function executeTests (commonFactory: Factory<KuboNode>): void {
     start: {
       offline: true
     }
-  }))
+  }), {
+    skip: [
+      {
+        name: 'should not get the entry if its validity time expired',
+        reason: 'pkcprotocol: Kubo 0.43 refuses a ttl greater than the lifetime (upstream tests run on Kubo 0.38)'
+      }
+    ]
+  })
 
   tests.namePubsub(factory({
     type: 'kubo',
@@ -203,6 +217,14 @@ function executeTests (commonFactory: Factory<KuboNode>): void {
       {
         name: 'should put a Protobuf encoded Uint8Array',
         reason: 'FIXME kubo throws invalid encoding: protobuf'
+      },
+      {
+        name: 'should add a link to an existing node',
+        reason: 'pkcprotocol: Kubo 0.43 refuses named links on a non-UnixFS dag-pb node without --allow-non-unixfs (upstream tests run on Kubo 0.38)'
+      },
+      {
+        name: 'should remove a link from an existing node',
+        reason: 'pkcprotocol: Kubo 0.43 refuses named links on a non-UnixFS dag-pb node without --allow-non-unixfs (upstream tests run on Kubo 0.38)'
       }
     ]
       .concat(isFirefox
@@ -265,7 +287,7 @@ describe('kubo-rpc-client tests against kubo', function () {
      */
     const commonFactory = factory({
       type: 'kubo',
-      bin: process.env.IPFS_GO_EXEC ?? kubo?.path(),
+      bin: process.env.IPFS_GO_EXEC ?? kubo?.path?.(),
       test: true
     })
     describe('kubo RPC client interface tests', function () {

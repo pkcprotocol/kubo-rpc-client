@@ -1,19 +1,18 @@
 {
-  "name": "kubo-rpc-client",
-  "version": "7.1.0",
+  "name": "@pkcprotocol/kubo-rpc-client",
+  "version": "7.1.0-pkc.6",
   "description": "A client library for the Kubo RPC API",
   "license": "Apache-2.0 OR MIT",
-  "homepage": "https://github.com/ipfs/js-kubo-rpc-client#readme",
+  "homepage": "https://github.com/pkcprotocol/kubo-rpc-client#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ipfs/js-kubo-rpc-client.git"
+    "url": "git+https://github.com/pkcprotocol/kubo-rpc-client.git"
   },
   "bugs": {
-    "url": "https://github.com/ipfs/js-kubo-rpc-client/issues"
+    "url": "https://github.com/pkcprotocol/kubo-rpc-client/issues"
   },
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "keywords": [
     "http",
@@ -144,7 +143,7 @@
     "lint": "aegir lint",
     "lint:fix": "aegir lint --fix",
     "clean": "aegir clean",
-    "dep-check": "aegir dep-check -i electron-fetch buffer",
+    "dep-check": "aegir dep-check",
     "release": "aegir release"
   },
   "dependencies": {
@@ -157,11 +156,10 @@
     "@libp2p/peer-id": "^6.0.3",
     "@multiformats/multiaddr": "^13.0.1",
     "@multiformats/multiaddr-to-uri": "^12.0.0",
-    "any-signal": "^4.1.1",
+    "any-signal": "4.2.0",
     "blob-to-it": "^3.0.0",
     "browser-readablestream-to-it": "^2.0.5",
     "dag-jose": "^5.0.0",
-    "electron-fetch": "^1.9.1",
     "err-code": "^3.0.1",
     "ipfs-unixfs": "^13.0.0",
     "iso-url": "^1.2.1",
@@ -176,20 +174,20 @@
     "multiformats": "^14.0.0",
     "nanoid": "^5.0.7",
     "parse-duration": "^2.1.2",
-    "stream-to-it": "^1.0.1",
     "uint8arrays": "^6.1.1",
+    "undici": "8.14.1",
     "wherearewe": "^2.0.1"
   },
   "devDependencies": {
     "@ipld/car": "^5.0.3",
     "@libp2p/utils": "^7.0.5",
+    "@pkcprotocol/kubo": "0.43.2-pkc.8",
     "@types/pako": "^2.0.3",
     "@types/readable-stream": "^4.0.11",
     "@types/sinon": "^21.0.1",
     "@web-std/file": "^3.0.3",
     "aegir": "^48.0.4",
     "blockstore-core": "^7.0.1",
-    "buffer": "^6.0.3",
     "delay": "^7.0.0",
     "did-jwt": "^8.0.4",
     "interface-blockstore": "^7.0.1",
@@ -203,7 +201,6 @@
     "it-pipe": "^3.0.1",
     "it-tar": "^6.0.0",
     "it-to-buffer": "^5.0.0",
-    "kubo": "^0.38.0",
     "mock-ipfs-pinning-service": "^0.4.2",
     "nock": "^14.0.1",
     "p-defer": "^4.0.0",
@@ -214,12 +211,12 @@
     "sinon": "^22.0.0"
   },
   "browser": {
-    "kubo": false,
+    "@pkcprotocol/kubo": false,
     "./dist/src/lib/glob-source.js": false,
     "./dist/src/lib/files/normalise-content.js": "./dist/src/lib/files/normalise-content.browser.js",
     "./dist/src/lib/files/normalise-input-multiple.js": "./dist/src/lib/files/normalise-input-multiple.browser.js",
     "./dist/src/lib/files/normalise-input-single.js": "./dist/src/lib/files/normalise-input-single.browser.js",
-    "./dist/src/lib/agent.js": "./dist/src/lib/agent.browser.js",
+    "./dist/src/lib/dispatcher.js": "./dist/src/lib/dispatcher.browser.js",
     "./dist/src/lib/multipart-request.node.js": "./dist/src/lib/multipart-request.browser.js",
     "./dist/src/lib/http/fetch.js": "./dist/src/lib/http/fetch.browser.js",
     "http": false,
@@ -231,7 +228,8 @@
     "fs": false,
     "node:fs": false,
     "fs/promises": false,
-    "node:fs/promises": false
+    "node:fs/promises": false,
+    "undici": false
   },
   "sideEffects": false
 }

@@ -1,5 +1,4 @@
 import { logger } from '@libp2p/logger'
-import { peerIdFromString } from '@libp2p/peer-id'
 import delay from 'delay'
 import { nanoid } from 'nanoid'
 import pRetry from 'p-retry'
@@ -15,8 +14,8 @@ export async function waitForPeers (ipfs: KuboRPCClient, topic: string, peersToW
   const start = Date.now()
 
   while (true) {
-    const peers = await ipfs.pubsub.peers(topic)
-    const everyPeerFound = peersToWait.map(p => peerIdFromString(p)).every(p => peers.includes(p))
+    const peers = (await ipfs.pubsub.peers(topic)).map(p => p.toString())
+    const everyPeerFound = peersToWait.every(p => peers.includes(p))
 
     if (everyPeerFound) {
       return
@@ -100,6 +99,13 @@ interface SubscriptionTestObject {
 export async function getSubscriptionTestObject ({ subscriber, subscriptionListener, publisher, topic, options, timeout }: SubscriptionTestObjectArgs): Promise<SubscriptionTestObject> {
   const subscriberId = await subscriber.api.id()
   const allMessages: Message[] = []
+  const published: string[] = []
+  const publishErrors: string[] = []
+  const describeShortfall = (): string => {
+    const received = new Set(allMessages.map(msg => uint8ArrayToString(msg.data)))
+    const missing = published.filter(data => !received.has(data))
+    return `published ${published.length}, missing: ${JSON.stringify(missing)}, publish errors: ${JSON.stringify(publishErrors)}`
+  }
   timeout = timeout ?? 10000
   log(`${topic}: ${subscriberId.id} is subscribing`)
   const subscriptionHandler = (msg: Message): void => {
@@ -114,14 +120,23 @@ export async function getSubscriptionTestObject ({ subscriber, subscriptionListe
   }
 
   await subscriber.api.pubsub.subscribe(topic, subscriptionHandler, options)
-  await delay(100)
+
+  const publisherId = await publisher.api.id()
+
+  if (publisherId.id.equals(subscriberId.id)) {
+    await delay(100)
+  } else {
+    // a message published before the publisher knows of the subscription is
+    // not delivered
+    await waitForPeers(publisher.api, topic, [subscriberId.id.toString()], timeout)
+  }
 
   return {
     getMessages: () => allMessages,
     waitForMessages: async (count = 1, pRetryOpts = {}) => {
       await pRetry(async () => {
         if (allMessages.length < count) {
-          throw new Error(`Wanting ${count} messages but only have ${allMessages.length}`)
+          throw new Error(`Wanting ${count} messages but only have ${allMessages.length} (${describeShortfall()})`)
         }
       }, {
         retries: 5,
@@ -137,8 +152,10 @@ export async function getSubscriptionTestObject ({ subscriber, subscriptionListe
       try {
         log(`${topic}: publishing message '${uint8ArrayToString(data)}'`)
         await publisher.api.pubsub.publish(topic, data)
+        published.push(uint8ArrayToString(data))
         log(`${topic}: message published.`)
       } catch (err) {
+        publishErrors.push(`'${uint8ArrayToString(data)}': ${String(err)}`)
         log(`${topic}: Error publishing message from ${(await publisher.api.id()).id}`, err)
       }
     },

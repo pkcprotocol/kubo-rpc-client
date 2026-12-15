@@ -17,6 +17,7 @@ import type { LoadHasherFn } from './lib/multihashes.ts'
 import type { LogAPI } from './log/index.ts'
 import type { NameAPI } from './name/index.ts'
 import type { ObjectAPI } from './object/index.ts'
+import type { P2PAPI } from './p2p/index.ts'
 import type { PinAPI } from './pin/index.ts'
 import type { ProvideAPI } from './provide/index.ts'
 import type { PubSubAPI } from './pubsub/index.ts'
@@ -34,6 +35,7 @@ import type { BlockCodec } from 'multiformats/codecs/interface'
 import type { MultihashHasher } from 'multiformats/hashes/interface'
 import type { Agent as HttpAgent } from 'node:http'
 import type { Agent as HttpsAgent } from 'node:https'
+import type { Dispatcher } from 'undici'
 
 export type Await<T> = T | Promise<T>
 export type AwaitIterable<T> = Iterable<T> | AsyncIterable<T>
@@ -329,6 +331,7 @@ export interface KuboRPCClient {
   log: LogAPI
   name: NameAPI
   object: ObjectAPI
+  p2p: P2PAPI
   pin: PinAPI
   pubsub: PubSubAPI
   refs: RefsAPI
@@ -462,6 +465,16 @@ export interface KuboRPCClient {
   isOnline(): Promise<boolean>
 
   getEndpointConfig(): EndpointConfig
+
+  /**
+   * Node.js only (does nothing in browsers). Closes the connections of the
+   * dispatcher the client made for itself (see `dispatcher` and `http2`), so
+   * they do not stay open until the node or the operating system closes them.
+   * Requests still running fail, pubsub subscriptions included, and so do
+   * requests made afterwards. A dispatcher passed to create() is left alone:
+   * close it yourself.
+   */
+  close(): Promise<void>
 }
 
 export interface Options {
@@ -473,7 +486,35 @@ export interface Options {
   apiPath?: string
   url?: URL | string | Multiaddr
   ipld?: Partial<IPLDOptions>
+  /**
+   * @deprecated Has no effect: requests are sent with fetch, which takes no
+   * `http.Agent`. Pass `dispatcher` instead.
+   */
   agent?: HttpAgent | HttpsAgent
+  /**
+   * The undici dispatcher this client sends its requests through (Node.js
+   * only). When omitted, each client gets a dispatcher of its own (see
+   * `http2`), so the global dispatcher of the process is never used.
+   */
+  dispatcher?: Dispatcher
+  /**
+   * Node.js only, ignored when `dispatcher` is given. `auto` (default): before
+   * its first request the client asks the node whether it speaks HTTP/2
+   * (cleartext h2c for an `http:` URL, `h2` over TLS for an `https:` one), and
+   * uses it if so, HTTP/1.1 otherwise. `never`: always HTTP/1.1.
+   *
+   * Over HTTP/1.1 each pubsub subscription holds a TCP connection, and a local
+   * port, of its own, so one process runs out at a few tens of thousands of
+   * subscriptions. Over HTTP/2 they share connections, each filled up to the
+   * stream limit the node announces (100 when it announces none, 1,000 at
+   * most).
+   *
+   * The answer is kept for the life of the client. A node that gives none
+   * (refuses the connection, closes it without a reply, or is silent for 5
+   * seconds) is asked again on the next request; the requests that waited go
+   * out over HTTP/1.1.
+   */
+  http2?: 'auto' | 'never'
 }
 
 export interface IPLDOptions {
@@ -530,6 +571,7 @@ export * from './key/index.ts'
 export * from './log/index.ts'
 export * from './name/index.ts'
 export * from './object/index.ts'
+export * from './p2p/index.ts'
 export * from './pin/index.ts'
 export * from './pubsub/index.ts'
 export * from './refs/index.ts'

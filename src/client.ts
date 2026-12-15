@@ -30,6 +30,7 @@ import { createLs } from './ls.ts'
 import { createMount } from './mount.ts'
 import { createName } from './name/index.ts'
 import { createObject } from './object/index.ts'
+import { createP2P } from './p2p/index.ts'
 import { createPin } from './pin/index.ts'
 import { createPing } from './ping.ts'
 import { createProvide } from './provide/index.ts'
@@ -64,6 +65,7 @@ class KuboRPCClient implements KuboRPCClientInterface {
   public log: KuboRPCClientInterface['log']
   public name: KuboRPCClientInterface['name']
   public object: KuboRPCClientInterface['object']
+  public p2p: KuboRPCClientInterface['p2p']
   public pin: KuboRPCClientInterface['pin']
   public pubsub: KuboRPCClientInterface['pubsub']
   public refs: KuboRPCClientInterface['refs']
@@ -87,6 +89,7 @@ class KuboRPCClient implements KuboRPCClientInterface {
   public mount: KuboRPCClientInterface['mount']
   public isOnline: KuboRPCClientInterface['isOnline']
   public getEndpointConfig: KuboRPCClientInterface['getEndpointConfig']
+  public close: KuboRPCClientInterface['close']
 
   constructor (options: Options) {
     const client = new Client(options)
@@ -136,6 +139,7 @@ class KuboRPCClient implements KuboRPCClientInterface {
     this.log = createLog(client)
     this.name = createName(client)
     this.object = createObject(client, this.codecs)
+    this.p2p = createP2P(client)
     this.pin = createPin(client)
     this.pubsub = createPubsub(client)
     this.refs = createRefs(client)
@@ -159,6 +163,7 @@ class KuboRPCClient implements KuboRPCClientInterface {
     this.mount = createMount(client)
     this.isOnline = createIsOnline(client)
     this.getEndpointConfig = createGetEndpointConfig(client)
+    this.close = async () => { await client.close() }
   }
 }
 

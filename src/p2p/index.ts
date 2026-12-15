@@ -9,8 +9,17 @@ import type { P2PStreamAPI } from './stream/index.ts'
 
 export interface P2PAPI {
   close(options?: P2PCloseOptions): Promise<number>
-  forward(protocol: string, listenAddress: string, targetAddress: string, options?: P2PForwardOptions): Promise<P2PForwardResult | undefined>
-  listen(protocol: string, targetAddress: string, options?: P2PListenOptions): Promise<P2PListenResult | undefined>
+  forward<F extends boolean | undefined = undefined>(
+    protocol: string,
+    listenAddress: string,
+    targetAddress: string,
+    options?: P2PForwardOptions & { foreground?: F }
+  ): F extends true ? AsyncIterable<P2PForwardResult> : Promise<P2PForwardResult | undefined>
+  listen<F extends boolean | undefined = undefined>(
+    protocol: string,
+    targetAddress: string,
+    options?: P2PListenOptions & { foreground?: F }
+  ): F extends true ? AsyncIterable<P2PListenResult> : Promise<P2PListenResult | undefined>
   ls(options?: P2PLsOptions): Promise<P2PListener[]>
   stream: P2PStreamAPI
 }

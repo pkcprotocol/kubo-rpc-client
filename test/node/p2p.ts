@@ -10,6 +10,9 @@ describe('.p2p', function () {
   let requestUrl: string | undefined
   let authorization: string | undefined
   let responseBody: string
+  let foregroundResponse: boolean
+  let responseEnded: boolean
+  let releaseForegroundResponse: (() => void) | undefined
 
   beforeEach(async () => {
     method = undefined
@@ -20,13 +23,39 @@ describe('.p2p', function () {
       Protocol: '/x/test/1.0.0',
       Status: 'success'
     })
+    foregroundResponse = false
+    responseEnded = false
+    releaseForegroundResponse = undefined
     server = http.createServer((req, res) => {
       method = req.method
       requestUrl = req.url
       authorization = req.headers.authorization
       req.resume()
       req.on('end', () => {
+        if (foregroundResponse) {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'x-chunked-output': '1'
+          })
+          res.write(JSON.stringify({
+            Address: '/ip4/127.0.0.1/tcp/4001',
+            Protocol: '/x/test/1.0.0',
+            Status: 'starting'
+          }) + '\n')
+          releaseForegroundResponse = () => {
+            res.write(JSON.stringify({
+              Address: '/ip4/127.0.0.1/tcp/4001',
+              Protocol: '/x/test/1.0.0',
+              Status: 'listening'
+            }) + '\n')
+            responseEnded = true
+            res.end()
+          }
+          return
+        }
+
         res.writeHead(200, { 'content-type': 'application/json' })
+        responseEnded = true
         res.end(responseBody)
       })
     })
@@ -42,6 +71,9 @@ describe('.p2p', function () {
   })
 
   afterEach(async () => {
+    if (!responseEnded) {
+      releaseForegroundResponse?.()
+    }
     await ipfs.close()
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => { resolve() }))
@@ -87,6 +119,33 @@ describe('.p2p', function () {
     expect(result).to.be.undefined()
   })
 
+  it('streams foreground listen status responses', async () => {
+    foregroundResponse = true
+    const protocol = '/x/test/1.0.0'
+    const targetAddress = '/ip4/127.0.0.1/tcp/4001'
+    const statuses = ipfs.p2p.listen(protocol, targetAddress, { foreground: true })
+    const iterator = statuses[Symbol.asyncIterator]()
+
+    const first = await iterator.next()
+    expect(first.value).to.deep.equal({
+      address: targetAddress,
+      protocol,
+      status: 'starting'
+    })
+    expect(responseEnded).to.be.false()
+
+    releaseForegroundResponse?.()
+    const second = await iterator.next()
+    expect(second.value).to.deep.equal({
+      address: targetAddress,
+      protocol,
+      status: 'listening'
+    })
+    expect((await iterator.next()).done).to.be.true()
+    const url = new URL(requestUrl ?? '', 'http://localhost')
+    expect(url.searchParams.get('foreground')).to.equal('true')
+  })
+
   it('forwards connections to a libp2p service', async () => {
     responseBody = ''
     const protocol = '/x/test/1.0.0'
@@ -103,6 +162,24 @@ describe('.p2p', function () {
     expect(url.searchParams.getAll('arg')).to.deep.equal([protocol, listenAddress, targetAddress])
     expect(url.searchParams.get('allow-custom-protocol')).to.equal('true')
     expect(url.searchParams.get('foreground')).to.equal('false')
+  })
+
+  it('streams foreground forward status responses', async () => {
+    foregroundResponse = true
+    const statuses = ipfs.p2p.forward(
+      '/x/test/1.0.0',
+      '/ip4/127.0.0.1/tcp/4001',
+      '/p2p/12D3KooWDcGYAy1nsf6LdWdad1io9t2JreigtUPRmeUj4FDYxZ8h',
+      { foreground: true }
+    )
+    const iterator = statuses[Symbol.asyncIterator]()
+
+    expect((await iterator.next()).value).to.have.property('status', 'starting')
+    releaseForegroundResponse?.()
+    expect((await iterator.next()).value).to.have.property('status', 'listening')
+    expect((await iterator.next()).done).to.be.true()
+    const url = new URL(requestUrl ?? '', 'http://localhost')
+    expect(url.searchParams.get('foreground')).to.equal('true')
   })
 
   it('closes listeners and returns the count', async () => {
@@ -158,7 +235,7 @@ describe('.p2p', function () {
   it('lists streams', async () => {
     responseBody = JSON.stringify({
       Streams: [{
-        HandlerID: 'stream-id',
+        HandlerID: 12345,
         OriginAddress: '/ip4/127.0.0.1/tcp/4001',
         Protocol: '/x/test/1.0.0',
         TargetAddress: '/ip4/127.0.0.1/tcp/4002'
@@ -167,7 +244,7 @@ describe('.p2p', function () {
     const result = await ipfs.p2p.stream.ls({ headers: false })
 
     expect(result).to.deep.equal([{
-      handlerId: 'stream-id',
+      handlerId: '12345',
       originAddress: '/ip4/127.0.0.1/tcp/4001',
       protocol: '/x/test/1.0.0',
       targetAddress: '/ip4/127.0.0.1/tcp/4002'

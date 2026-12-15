@@ -20,7 +20,7 @@ export function createLs (client: HTTPRPCClient): P2PStreamAPI['ls'] {
     const { Streams } = await res.json()
 
     return (Streams ?? []).map((stream: any) => ({
-      handlerId: stream.HandlerID,
+      handlerId: String(stream.HandlerID),
       originAddress: stream.OriginAddress,
       protocol: stream.Protocol,
       targetAddress: stream.TargetAddress

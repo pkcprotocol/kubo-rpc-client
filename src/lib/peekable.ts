@@ -1,5 +1,5 @@
 import itPeekable from 'it-peekable'
-import { closeStream } from './close-source.ts'
+import { closeStream, isStream } from './close-source.ts'
 
 export interface Peekable<T> extends AsyncIterableIterator<T> {
   peek(): Promise<IteratorResult<T, any>>
@@ -25,7 +25,9 @@ export function peekable <T> (source: AsyncIterable<T> | Iterable<T>): Peekable<
     push: (value) => { inner.push(value) },
     next: async () => inner.next(),
     return: async () => {
-      if (!closeStream(source)) {
+      if (isStream(source)) {
+        closeStream(source)
+      } else {
         await iterator.return?.()
       }
       return { done: true, value: undefined }

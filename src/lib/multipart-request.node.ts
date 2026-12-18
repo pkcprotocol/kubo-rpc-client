@@ -4,10 +4,9 @@ import toStream from 'it-to-stream'
 // @ts-expect-error needs https://github.com/schnittstabil/merge-options/pull/28
 import mergeOpts from 'merge-options'
 import { nanoid } from 'nanoid'
-import { closeStream, readWebStream } from './close-source.ts'
+import { closeable, closeStream, isStream } from './close-source.ts'
 import { normaliseCandidateMultiple } from './files/normalise-candidate-multiple.ts'
 import { normaliseContent } from './files/normalise-content.ts'
-import { isReadableStream } from './files/utils.ts'
 import { modeToString } from './mode-to-string.ts'
 import { peekable as toPeekable } from './peekable.ts'
 import type { MultipartRequest } from './multipart-request.ts'
@@ -47,47 +46,36 @@ function closeIterator (iterator: unknown): void {
 export async function multipartRequest (source: ImportCandidateStream, abortController: AbortController, headers: Headers | Record<string, string> = {}, boundary: string = `-----------------------------${nanoid()}`): Promise<MultipartRequest> {
   let closed = false
   const isClosed = (): boolean => closed
-  // the content being read, or about to be
-  let current: unknown
-  // closes what that is made from: until its first data arrived, there is no
-  // `current` to close it through
-  let closeOpened = (): void => {}
-  const list = isReadableStream(source) ? readWebStream(source as ReadableStream<ImportCandidate>) : source
+  // the caller's own list of files and the content being read, not what they
+  // are normalised to: closing those waits for the read under way
+  // (a Node.js stream is no list, and is refused as it is)
+  const list: ImportCandidateStream = (source as { _readableState?: unknown } | undefined)?._readableState != null ? source : closeable(source)
+  let opened: unknown
+  // an array is all there is: the streams in it that are not reached in the
+  // end are closed as well. They are taken now, as the caller may change the
+  // array. Any other list may make its streams as it is read, and is not read
+  // on to find them
+  const streams = Array.isArray(source) ? source.map((file: any) => file?.content ?? file).filter(isStream) : []
 
   const openContent = async (content: ToContent): Promise<AsyncIterable<Uint8Array>> => {
+    opened = closeable(content)
+    // the list had this file under way when the request ended
     if (closed) {
-      // the list had this file under way when the request ended
-      if (!closeStream(content)) {
-        closeIterator(content)
-      }
+      closeIterator(opened)
       return normaliseContent('')
     }
-    current = undefined
-    if (isReadableStream(content)) {
-      const chunks = readWebStream(content)
-      closeOpened = () => { closeIterator(chunks) }
-      return normaliseContent(chunks)
-    }
-    closeOpened = () => { closeStream(content) }
-    return normaliseContent(content)
+    return normaliseContent(opened as ToContent)
   }
 
   const closeBody = (): void => {
+    if (closed) {
+      return
+    }
     closed = true
-    closeOpened()
-    closeIterator(current)
+    closeIterator(opened)
+    closeIterator(list)
     closeIterator(peekable)
-    if (list !== source) {
-      closeIterator(list)
-    }
-    // an array is all there is: the streams in it that were not reached yet
-    // are closed as well. Any other list may make its streams as it is read,
-    // and is not read on to find them
-    if (Array.isArray(source)) {
-      for (const file of source) {
-        closeStream(file?.content ?? file)
-      }
-    }
+    streams.forEach(closeStream)
   }
 
   async function * streamFiles (source: ImportCandidateStream): AsyncGenerator<Uint8Array | string> {
@@ -96,10 +84,8 @@ export async function multipartRequest (source: ImportCandidateStream, abortCont
 
       // @ts-expect-error source may not be async iterable
       for await (const { content, path, mode, mtime } of source) {
-        current = content
         // closed while this file was being opened
         if (closed) {
-          closeIterator(content)
           return
         }
 
@@ -177,8 +163,6 @@ export async function multipartRequest (source: ImportCandidateStream, abortCont
 
   if (done !== true) {
     peekable.push(value)
-    // what the list yields is always an object with the content, if any
-    current = (value as { content?: unknown }).content
   }
 
   return {

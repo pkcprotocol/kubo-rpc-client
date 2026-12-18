@@ -8,6 +8,7 @@ import { expect } from 'aegir/chai'
 import all from 'it-all'
 import drain from 'it-drain'
 import { create } from '../../src/index.ts'
+import { HTTP } from '../../src/lib/http.ts'
 import { factory } from '../utils/factory.ts'
 import type { KuboRPCClient, Options } from '../../src/index.ts'
 import type net from 'node:net'
@@ -17,9 +18,10 @@ const PROTOCOLS = ['HTTP/1.1', 'HTTP/2'] as const
 type Protocol = typeof PROTOCOLS[number]
 /**
  * What the fake node does with an upload: read it and never answer, leave it
- * unread and never answer, or answer with an error at once
+ * unread and never answer, answer with an error at once, or read it and answer
+ * with a first result while more may follow
  */
-type Behaviour = 'reads' | 'stalls' | 'refuses'
+type Behaviour = 'reads' | 'stalls' | 'refuses' | 'streams'
 
 interface FakeNode {
   url: string
@@ -60,6 +62,10 @@ async function startNode (protocol: Protocol, behaviour: Behaviour): Promise<Fak
     if (behaviour !== 'stalls') {
       req.resume()
     }
+    if (behaviour === 'streams') {
+      res.writeHead(200, { 'content-type': 'application/json', 'x-chunked-output': '1' })
+      res.write('{"Name":"a","Hash":"bafkqaaa","Size":"1"}\n')
+    }
     if (behaviour === 'refuses') {
       res.writeHead(500, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ Message: 'refused', Code: 0, Type: 'error' }))
@@ -91,6 +97,39 @@ function endless (): Source {
     }
   })()
   return Object.assign(state, { content })
+}
+
+/**
+ * An iterator that gives `values` and then waits for more, until `return()`
+ * ends that wait, as a queue does. A generator cannot do this
+ */
+class Queue<T> implements AsyncIterableIterator<T> {
+  closed = 0
+  readonly #values: T[]
+  #stopWaiting = (): void => {}
+
+  constructor (...values: T[]) {
+    this.#values = values
+  }
+
+  async next (): Promise<IteratorResult<T, undefined>> {
+    const value = this.#values.shift()
+    if (value !== undefined) {
+      return { done: false, value }
+    }
+    await new Promise<void>(resolve => { this.#stopWaiting = resolve })
+    return { done: true, value: undefined }
+  }
+
+  async return (): Promise<IteratorResult<T, undefined>> {
+    this.closed++
+    this.#stopWaiting()
+    return { done: true, value: undefined }
+  }
+
+  [Symbol.asyncIterator] (): this {
+    return this
+  }
 }
 
 async function expectClosed (source: Source): Promise<void> {
@@ -257,6 +296,30 @@ describe('source of an upload', function () {
           expect(cancelled).to.be.true()
         })
 
+        it('is closed once when its return() can end the wait', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          const content = new Queue(new Uint8Array(10))
+          await abort(node, async signal => ipfs.add(content, { signal }))
+          await waitUntil(() => content.closed > 0, 1000)
+          expect(content.closed).to.equal(1)
+        })
+
+        it('is closed once when its return() can end the wait, it is the second file, and has sent nothing yet', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          const content = new Queue<Uint8Array>()
+          await abort(node, async signal => drain(ipfs.addAll([{ path: 'a', content: 'text' }, { path: 'b', content }], { signal })))
+          await waitUntil(() => content.closed > 0, 1000)
+          expect(content.closed).to.equal(1)
+        })
+
+        it('is closed once when it is the list of files and its return() can end the wait', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          const files = new Queue({ path: 'a', content: 'text' })
+          await abort(node, async signal => drain(ipfs.addAll(files, { signal })))
+          await waitUntil(() => files.closed > 0, 1000)
+          expect(files.closed).to.equal(1)
+        })
+
         it('is cancelled when it is a web stream of files', async () => {
           const { ipfs, node } = await start(protocol, 'reads')
           let cancelled = false
@@ -297,6 +360,39 @@ describe('source of an upload', function () {
         await waitUntil(() => streams.every(stream => stream.closed) && web.cancelled, 1000)
         expect(streams.map(stream => stream.closed)).to.deep.equal([true, true, true, true])
         expect(web.cancelled).to.be.true()
+      })
+
+      it('is closed when it was replaced in the array after addAll started', async () => {
+        const { ipfs, node } = await start(protocol, 'reads')
+        const original = openFile()
+        const replacement = openFile()
+        const files = [{ path: 'a', content: openFile() }, { path: 'b', content: original }]
+        try {
+          await abort(node, async signal => {
+            const upload = drain(ipfs.addAll(files, { signal }))
+            await waitUntil(() => node.uploads === 1)
+            files[1] = { path: 'b', content: replacement }
+            return upload
+          })
+          await waitUntil(() => original.closed, 1000)
+          expect(original.closed).to.be.true()
+          expect(replacement.destroyed).to.be.false()
+        } finally {
+          replacement.destroy()
+          original.destroy()
+        }
+      })
+
+      it('is closed when addAll is aborted while nobody reads its results', async () => {
+        const { ipfs } = await start(protocol, 'streams')
+        const source = endless()
+        const controller = new AbortController()
+        const results = ipfs.addAll([{ path: 'a', content: source.content }], { signal: controller.signal })[Symbol.asyncIterator]()
+        expect((await results.next()).value).to.have.property('path', 'a')
+        expect(source.closed).to.be.false()
+        controller.abort()
+        await expectClosed(source)
+        await expect(results.next()).to.eventually.be.rejected()
       })
 
       it('is not asked for more files when addAll is aborted', async () => {
@@ -360,6 +456,29 @@ describe('source of an upload', function () {
     await expect(drain(ipfs.addAll([{ path: 'a', content: 5 }, { path: 'b', content: stream }]))).to.eventually.be.rejected()
     await waitUntil(() => stream.closed, 1000)
     expect(stream.closed).to.be.true()
+  })
+
+  it('is closed when the request cannot be made', async () => {
+    const { ipfs, node } = await start('HTTP/1.1', 'reads')
+    const stream = openFile()
+    await expect(ipfs.add(stream, { headers: { 'not a header name': 'value' } })).to.eventually.be.rejected()
+    await waitUntil(() => stream.closed, 1000)
+    expect(stream.closed).to.be.true()
+    expect(node.uploads).to.equal(0)
+  })
+
+  it('is closed once, however the request ends', async () => {
+    const { node } = await start('HTTP/1.1', 'streams')
+    const http = new HTTP()
+    const controller = new AbortController()
+    let closed = 0
+    const response = await http.post(node.url, { signal: controller.signal, closeBody: () => { closed++ } })
+    expect(closed).to.equal(0)
+    controller.abort()
+    await waitUntil(() => closed > 0, 1000)
+    expect(closed).to.equal(1)
+    await expect(drain(response.ndjson())).to.eventually.be.rejected()
+    expect(closed).to.equal(1)
   })
 
   it('may be a list with an undefined Symbol.asyncIterator', async () => {

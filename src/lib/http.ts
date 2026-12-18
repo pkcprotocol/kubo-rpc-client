@@ -119,6 +119,24 @@ export class HTTP {
    * Fetch
    */
   async fetch (resource: string | Request, options: HTTPOptions = {}): Promise<ExtendedResponse> {
+    let open = true
+    const closeBody = (): void => {
+      if (open) {
+        open = false
+        options.closeBody?.()
+      }
+    }
+
+    try {
+      return await this.#fetch(resource, { ...options, closeBody })
+    } catch (err) {
+      // there may have been no request: one with an invalid header, for example
+      closeBody()
+      throw err
+    }
+  }
+
+  async #fetch (resource: string | Request, options: HTTPOptions): Promise<ExtendedResponse> {
     const opts = merge({}, this.opts, options)
     const headers = new Headers(opts.headers)
 
@@ -164,6 +182,10 @@ export class HTTP {
     }
     const signal = anySignal([opts.signal, timedOut.signal])
     const stopTimer = (): void => { clearTimeout(timer) }
+    // not left to the end of the response: after an abort nobody may read on
+    // to it
+    const onAbort = (): void => { opts.closeBody?.() }
+    signal.addEventListener('abort', onAbort)
     // a stream (X-Chunked-Output: values, such as a pubsub subscription;
     // X-Stream-Output: bytes, such as cat or get) takes as long as it takes
     const stopTimerIfStreamed = (responseHeaders: Headers): void => {
@@ -176,6 +198,7 @@ export class HTTP {
       if (!finished) {
         finished = true
         stopTimer()
+        signal.removeEventListener('abort', onAbort)
         signal.clear()
         opts.closeBody?.()
       }

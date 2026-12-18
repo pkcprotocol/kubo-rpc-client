@@ -20,6 +20,7 @@
 > | A node that went away no longer throws an uncaught assertion out of undici when more subscriptions than `maxOpeningSubscriptions` are asked of it over HTTP/2: a subscription that waited its turn was sent from inside the loop in which undici fails the requests of a connection it could not make ([#8](https://github.com/pkcprotocol/kubo-rpc-client/issues/8)) | fork only (the pacing is this fork's) |
 > | `key.import` sends the key as a multipart file, which Kubo requires; it takes libp2p protobuf bytes or a PKCS #8 PEM string, has Kubo's `format`, `ipnsBase` and `allowAnyKeyType` options, and no longer takes a password, which Kubo never accepted ([#14](https://github.com/pkcprotocol/kubo-rpc-client/issues/14)) | [ipfs/js-kubo-rpc-client#387](https://github.com/ipfs/js-kubo-rpc-client/pull/387) |
 > | Over HTTP/2, an upload that is aborted or times out is reset on the node even when the connection's flow-control window is full; the node used to keep working on it, holding its pin lock ([#19](https://github.com/pkcprotocol/kubo-rpc-client/issues/19)) | fork only (HTTP/2 is this fork's) |
+> | An upload whose request is over (aborted, timed out, refused) no longer reads its source and closes it: an endless source was read forever, and a file could stay open ([#22](https://github.com/pkcprotocol/kubo-rpc-client/issues/22)) | upstream PR to come |
 >
 > Not detected: a subscription whose handler inside Kubo is stuck, with its connection still open and answering, delivers no more messages and reports nothing. Detecting that needs a heartbeat from Kubo.
 >

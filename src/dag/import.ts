@@ -11,12 +11,13 @@ export function createImport (client: HTTPRPCClient): DAGAPI['import'] {
     const signal = anySignal([controller.signal, options.signal])
 
     try {
-      const { headers, body } = await multipartRequest(source, controller, options.headers)
+      const { headers, body, closeBody } = await multipartRequest(source, controller, options.headers)
 
       const res = await client.post('dag/import', {
         signal,
         headers,
         body,
+        closeBody,
         searchParams: toUrlSearchParams({ 'pin-roots': options.pinRoots })
       })
 

@@ -1,7 +1,7 @@
 import { InvalidParametersError } from '@libp2p/interface'
 import browserStreamToIt from 'browser-readablestream-to-it'
 import all from 'it-all'
-import itPeekable from 'it-peekable'
+import { peekable as toPeekable } from '../peekable.ts'
 import {
   isBytes,
   isBlob,
@@ -33,8 +33,7 @@ export async function normaliseContent (input: ToContent): Promise<Blob> {
   // (Async)Iterator<?>
   if (Symbol.iterator in input || Symbol.asyncIterator in input) {
     // @ts-expect-error cannot detect iterability
-    const peekable = itPeekable<Uint8Array<ArrayBuffer>>(input)
-    // eslint-disable-next-line @typescript-eslint/await-thenable
+    const peekable = toPeekable<Uint8Array<ArrayBuffer>>(input)
     const { value, done } = await peekable.peek()
 
     if (done === true) {
@@ -46,7 +45,6 @@ export async function normaliseContent (input: ToContent): Promise<Blob> {
 
     // (Async)Iterable<Number>
     if (Number.isInteger(value)) {
-      // eslint-disable-next-line @typescript-eslint/await-thenable
       return new Blob([Uint8Array.from(await all(peekable))])
     }
 

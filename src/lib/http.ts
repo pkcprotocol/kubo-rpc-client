@@ -52,6 +52,12 @@ export type FetchOptions = Override<RequestInit, {
    * progress, resolves later than that)
    */
   onResponseHeaders?(headers: Headers): void
+  /**
+   * Called once the request is over, whichever way it ended, to close what its
+   * body was read from: `fetch` does not stop reading a streamed body when it
+   * is aborted
+   */
+  closeBody?(): void
 }>
 
 export interface HTTPOptions extends FetchOptions {
@@ -171,6 +177,7 @@ export class HTTP {
         finished = true
         stopTimer()
         signal.clear()
+        opts.closeBody?.()
       }
     }
 

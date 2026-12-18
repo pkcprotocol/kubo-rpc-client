@@ -1,7 +1,7 @@
 import browserStreamToIt from 'browser-readablestream-to-it'
 import errCode from 'err-code'
 import map from 'it-map'
-import itPeekable from 'it-peekable'
+import { peekable as toPeekable } from '../peekable.ts'
 import {
   isBytes,
   isBlob,
@@ -41,9 +41,7 @@ export async function * normaliseCandidateMultiple (input: ImportCandidateStream
 
   // Iterable<?>
   if (Symbol.iterator in input || Symbol.asyncIterator in input) {
-    // @ts-expect-error cannot detect iterability
-    const peekable = itPeekable(input)
-    // eslint-disable-next-line @typescript-eslint/await-thenable
+    const peekable = toPeekable(input)
     const { value, done } = await peekable.peek()
 
     if (done === true) {

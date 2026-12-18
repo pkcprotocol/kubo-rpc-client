@@ -2,9 +2,8 @@ import { InvalidParametersError } from '@libp2p/interface'
 import blobToIt from 'blob-to-it'
 import browserStreamToIt from 'browser-readablestream-to-it'
 import all from 'it-all'
-import map from 'it-map'
-import itPeekable from 'it-peekable'
 import { fromString as uint8ArrayFromString } from 'uint8arrays/from-string'
+import { peekable as toPeekable } from '../peekable.ts'
 import {
   isBytes,
   isReadableStream,
@@ -38,9 +37,7 @@ export async function normaliseContent (input: ToContent): Promise<AsyncIterable
 
   // (Async)Iterator<?>
   if (Symbol.iterator in input || Symbol.asyncIterator in input) {
-    // @ts-expect-error cannot detect iterability
-    const peekable = itPeekable(input)
-    // eslint-disable-next-line @typescript-eslint/await-thenable
+    const peekable = toPeekable(input)
     const { value, done } = await peekable.peek()
 
     if (done === true) {
@@ -52,14 +49,25 @@ export async function normaliseContent (input: ToContent): Promise<AsyncIterable
 
     // (Async)Iterable<Number>
     if (Number.isInteger(value)) {
-      // eslint-disable-next-line @typescript-eslint/await-thenable
       return toAsyncIterable(Uint8Array.from(await all(peekable)))
     }
 
     // (Async)Iterable<Bytes|String>
     if (isBytes(value) || typeof value === 'string' || value instanceof String) {
-      // @ts-expect-error cannot derive type
-      return map(peekable, toBytes)
+      // an iterator of its own rather than a generator: closing a generator
+      // that was not started yet does not close what it would have read
+      const content: AsyncIterableIterator<Uint8Array> = {
+        next: async () => {
+          const result = await peekable.next()
+          return result.done === true ? { done: true, value: undefined } : { done: false, value: toBytes(result.value as any) }
+        },
+        return: async () => {
+          await peekable.return()
+          return { done: true, value: undefined }
+        },
+        [Symbol.asyncIterator]: () => content
+      }
+      return content
     }
   }
 

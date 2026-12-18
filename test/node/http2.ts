@@ -7,7 +7,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import tls from 'node:tls'
 import { expect } from 'aegir/chai'
-import { request } from 'undici'
+import { fetch, request } from 'undici'
 import { create } from '../../src/index.ts'
 import { KuboDispatcher } from '../../src/lib/dispatcher.ts'
 import { factory } from '../utils/factory.ts'
@@ -657,6 +657,44 @@ describe('http2', function () {
         expect(server.ended).to.equal(UPLOADS, 'uploads the node was told are over')
       })
     }
+
+    it('stops reading the body of one, and closes it, over h2c', async () => {
+      const server = await startUnreadingServer('h2c')
+      servers.push(server)
+      const { dispatcher } = client(server.url, { ordinaryConnections: 1 })
+      const controller = new AbortController()
+      const chunks = 20_000
+      let read = 0
+      let closed = false
+
+      const upload = fetch(server.url, {
+        method: 'POST',
+        body: (async function * () {
+          try {
+            for (; read < chunks; read++) {
+              yield new Uint8Array(1024)
+            }
+          } finally {
+            closed = true
+          }
+        })(),
+        duplex: 'half',
+        dispatcher,
+        signal: controller.signal
+      })
+      const result = Promise.allSettled([upload])
+      await pWaitFor(() => server.started === 1)
+      await new Promise(resolve => setTimeout(resolve, 500))
+      const readBefore = read
+      expect(readBefore).to.be.lessThan(chunks)
+
+      controller.abort()
+      expect((await result)[0].status).to.equal('rejected')
+      await pWaitFor(() => closed, { timeout: 3000 }).catch(() => {})
+
+      expect(closed).to.be.true()
+      expect(read - readBefore).to.be.lessThan(10, 'chunks read after the abort')
+    })
   })
 
   describe('against Kubo', function () {

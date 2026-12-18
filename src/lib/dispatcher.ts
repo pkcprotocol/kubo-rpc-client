@@ -1,6 +1,5 @@
 import http2 from 'node:http2'
 import { isIP } from 'node:net'
-import { Readable } from 'node:stream'
 import tls from 'node:tls'
 import { logger } from '@libp2p/logger'
 import { Agent, Client, Dispatcher } from 'undici'
@@ -186,7 +185,11 @@ function withBodyInPieces (options: Dispatcher.DispatchOptions): Dispatcher.Disp
   if (body == null || typeof body === 'string' || body instanceof Uint8Array || typeof (body as AsyncIterable<unknown>)[Symbol.asyncIterator] !== 'function') {
     return options
   }
-  return { ...options, body: Readable.from(split(body as AsyncIterable<Uint8Array | string>), { objectMode: false }) }
+  // The generator itself, not a Readable of it: undici pipes a Readable into
+  // the HTTP/2 stream, and a request that then fails while the connection's
+  // flow-control window is full ends without an RST_STREAM. The node would not
+  // learn that the request is over, and keep working on it.
+  return { ...options, body: split(body as AsyncIterable<Uint8Array | string>) as unknown as Dispatcher.DispatchOptions['body'] }
 }
 
 interface Hooks {

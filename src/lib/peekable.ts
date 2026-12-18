@@ -1,4 +1,5 @@
 import itPeekable from 'it-peekable'
+import { closeStream } from './close-source.ts'
 
 export interface Peekable<T> extends AsyncIterableIterator<T> {
   peek(): Promise<IteratorResult<T, any>>
@@ -15,15 +16,20 @@ export interface Peekable<T> extends AsyncIterableIterator<T> {
  * never ran its `finally`, and a file stream stayed open.
  */
 export function peekable <T> (source: AsyncIterable<T> | Iterable<T>): Peekable<T> {
-  const iterator: AsyncIterator<T> | Iterator<T> = Symbol.asyncIterator in source
-    ? source[Symbol.asyncIterator]()
-    : source[Symbol.iterator]()
+  const iterator: AsyncIterator<T> | Iterator<T> = (source as AsyncIterable<T>)[Symbol.asyncIterator] != null
+    ? (source as AsyncIterable<T>)[Symbol.asyncIterator]()
+    : (source as Iterable<T>)[Symbol.iterator]()
   const inner = itPeekable<T>({ [Symbol.asyncIterator]: () => iterator } as unknown as AsyncIterable<T>)
   const self: Peekable<T> = {
     peek: async () => inner.peek(),
     push: (value) => { inner.push(value) },
     next: async () => inner.next(),
-    return: async () => await iterator.return?.() ?? { done: true, value: undefined },
+    return: async () => {
+      if (!closeStream(source)) {
+        await iterator.return?.()
+      }
+      return { done: true, value: undefined }
+    },
     [Symbol.asyncIterator]: () => self
   }
   return self

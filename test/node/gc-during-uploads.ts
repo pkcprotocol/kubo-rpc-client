@@ -81,7 +81,7 @@ describe('repo.gc during uploads', function () {
       yield crypto.randomBytes(2 * MIB)
     })())
     const requests: Array<Promise<unknown>> = [slowUpload]
-    // rejections count as answers here, and must not go unhandled on failure
+    // rejections are looked at in the end, and must not go unhandled until then
     slowUpload.catch(() => {})
     await waitForGoroutines(url, 1, 'AddAllAndPin', 'multipart')
 
@@ -103,7 +103,10 @@ describe('repo.gc during uploads', function () {
     sendTheRest()
 
     return Promise.race([
-      Promise.all(requests).then(() => 'answered'),
+      Promise.allSettled(requests).then(results => {
+        const failed = results.filter(result => result.status === 'rejected')
+        return failed.length === 0 ? 'answered' : `failed: ${failed.map(({ reason }) => reason).join(', ')}`
+      }),
       sleep(ANSWERED_WITHIN).then(() => 'blocked')
     ])
   }

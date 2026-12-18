@@ -1,8 +1,8 @@
 import { InvalidParametersError } from '@libp2p/interface'
 import blobToIt from 'blob-to-it'
-import browserStreamToIt from 'browser-readablestream-to-it'
 import all from 'it-all'
 import { fromString as uint8ArrayFromString } from 'uint8arrays/from-string'
+import { readWebStream } from '../close-source.ts'
 import { peekable as toPeekable } from '../peekable.ts'
 import {
   isBytes,
@@ -32,7 +32,7 @@ export async function normaliseContent (input: ToContent): Promise<AsyncIterable
 
   // Browser stream
   if (isReadableStream(input)) {
-    input = browserStreamToIt(input)
+    input = readWebStream(input)
   }
 
   // (Async)Iterator<?>

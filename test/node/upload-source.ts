@@ -3,9 +3,12 @@ import http from 'node:http'
 import http2 from 'node:http2'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { expect } from 'aegir/chai'
+import all from 'it-all'
 import drain from 'it-drain'
 import { create } from '../../src/index.ts'
+import { factory } from '../utils/factory.ts'
 import type { KuboRPCClient, Options } from '../../src/index.ts'
 import type net from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -204,6 +207,115 @@ describe('source of an upload', function () {
         })
       }
 
+      describe('that is waiting for data', () => {
+        // has sent something, and has no more for now
+        const waiting = (): Readable => {
+          const stream = new Readable({ read () {} })
+          stream.push(new Uint8Array(10))
+          return stream
+        }
+        const uploads: Record<string, (ipfs: KuboRPCClient, stream: Readable, signal: AbortSignal) => Promise<unknown>> = {
+          'add(stream)': async (ipfs, stream, signal) => ipfs.add(stream, { signal }),
+          'add({ content })': async (ipfs, stream, signal) => ipfs.add({ path: 'a', content: stream }, { signal }),
+          'addAll([stream])': async (ipfs, stream, signal) => drain(ipfs.addAll([stream], { signal })),
+          'files.write': async (ipfs, stream, signal) => ipfs.files.write('/file', stream, { signal }),
+          'dag.import': async (ipfs, stream, signal) => drain(ipfs.dag.import([stream], { signal }))
+        }
+
+        for (const [name, upload] of Object.entries(uploads)) {
+          it(`is destroyed when it is a Node.js stream and ${name} is aborted`, async () => {
+            const { ipfs, node } = await start(protocol, 'reads')
+            const stream = waiting()
+            await abort(node, async signal => upload(ipfs, stream, signal))
+            await waitUntil(() => stream.destroyed, 1000)
+            expect(stream.destroyed).to.be.true()
+            expect(stream.errored).to.be.null()
+          })
+        }
+
+        it('is cancelled when it is a web stream and add is aborted', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          let cancelled = false
+          const stream = new ReadableStream<Uint8Array>({
+            start (controller) { controller.enqueue(new Uint8Array(10)) },
+            cancel () { cancelled = true }
+          })
+          await abort(node, async signal => ipfs.add(stream, { signal }))
+          await waitUntil(() => cancelled, 1000)
+          expect(cancelled).to.be.true()
+        })
+
+        it('is cancelled when it is a web stream, the second file, and has sent nothing yet', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          let cancelled = false
+          const files = async function * (): AsyncGenerator<{ path: string, content: ReadableStream<Uint8Array> | string }> {
+            yield { path: 'a', content: 'text' }
+            yield { path: 'b', content: new ReadableStream<Uint8Array>({ cancel () { cancelled = true } }) }
+          }
+          await abort(node, async signal => drain(ipfs.addAll(files(), { signal })))
+          await waitUntil(() => cancelled, 1000)
+          expect(cancelled).to.be.true()
+        })
+
+        it('is cancelled when it is a web stream of files', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          let cancelled = false
+          const files = new ReadableStream<{ path: string, content: string }>({
+            start (controller) { controller.enqueue({ path: 'a', content: 'text' }) },
+            cancel () { cancelled = true }
+          })
+          await abort(node, async signal => drain(ipfs.addAll(files, { signal })))
+          await waitUntil(() => cancelled, 1000)
+          expect(cancelled).to.be.true()
+        })
+
+        it('is destroyed when it is the second file and has sent nothing yet', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          const stream = new Readable({ read () {} })
+          const files = async function * (): AsyncGenerator<{ path: string, content: Readable | string }> {
+            yield { path: 'a', content: 'text' }
+            yield { path: 'b', content: stream }
+          }
+          await abort(node, async signal => drain(ipfs.addAll(files(), { signal })))
+          await waitUntil(() => stream.destroyed, 1000)
+          expect(stream.destroyed).to.be.true()
+        })
+      })
+
+      it('is closed, and so are the files not reached yet, when addAll of an array is aborted', async () => {
+        const { ipfs, node } = await start(protocol, 'reads')
+        const streams = [openFile(), openFile(), openFile(), openFile()]
+        const web = { cancelled: false }
+        const files = [
+          { path: 'a', content: streams[0] },
+          { path: 'b', content: streams[1] },
+          streams[2],
+          { path: 'd', content: streams[3] },
+          { path: 'e', content: new ReadableStream<Uint8Array>({ cancel () { web.cancelled = true } }) }
+        ]
+        await abort(node, async signal => drain(ipfs.addAll(files, { signal })))
+        await waitUntil(() => streams.every(stream => stream.closed) && web.cancelled, 1000)
+        expect(streams.map(stream => stream.closed)).to.deep.equal([true, true, true, true])
+        expect(web.cancelled).to.be.true()
+      })
+
+      it('is not asked for more files when addAll is aborted', async () => {
+        const { ipfs, node } = await start(protocol, 'reads')
+        const streams: fs.ReadStream[] = []
+        const files = async function * (): AsyncGenerator<{ path: string, content: fs.ReadStream }> {
+          while (true) {
+            const content = openFile()
+            streams.push(content)
+            yield { path: `file-${streams.length}`, content }
+          }
+        }
+        await abort(node, async signal => drain(ipfs.addAll(files(), { signal })))
+        await waitUntil(() => streams.every(stream => stream.closed), 1000)
+        await sleep(100)
+        expect(streams).to.have.lengthOf(1)
+        expect(streams[0].closed).to.be.true()
+      })
+
       it('is closed when the request times out', async () => {
         const { ipfs } = await start(protocol, 'stalls', { timeout: 300 })
         const source = endless()
@@ -241,6 +353,46 @@ describe('source of an upload', function () {
     expect(stream.closed).to.be.true()
   })
 
+  it('is closed when another file of the array is not valid', async () => {
+    const { ipfs } = await start('HTTP/1.1', 'reads')
+    const stream = openFile()
+    // @ts-expect-error not a valid content
+    await expect(drain(ipfs.addAll([{ path: 'a', content: 5 }, { path: 'b', content: stream }]))).to.eventually.be.rejected()
+    await waitUntil(() => stream.closed, 1000)
+    expect(stream.closed).to.be.true()
+  })
+
+  it('may be a list with an undefined Symbol.asyncIterator', async () => {
+    const { ipfs } = await start('HTTP/1.1', 'refuses')
+    const list = Object.assign([new Uint8Array([1])], { [Symbol.asyncIterator]: undefined })
+    // it gets as far as the node
+    await expect(ipfs.add(list as Uint8Array[])).to.eventually.be.rejectedWith(/refused/)
+  })
+
+  it('gives the same CIDs from file streams as from bytes', async () => {
+    const f = factory()
+    try {
+      const kubo = await f.spawn()
+      const bytes = [new Uint8Array(600_000).fill(1), new Uint8Array(10).fill(2), new Uint8Array(0)]
+      const paths = bytes.map((_, i) => path.join(path.dirname(file), `small-${i}`))
+      await Promise.all(bytes.map(async (content, i) => fs.promises.writeFile(paths[i], content)))
+      const options = { cidVersion: 1, rawLeaves: true, chunker: 'size-262144' } as const
+      const cids = async (files: Array<{ path: string, content: Uint8Array | fs.ReadStream }>): Promise<string[]> =>
+        (await all(kubo.api.addAll(files, options))).map(({ path, cid }) => `${path} ${cid}`)
+
+      const streams = paths.map(path => fs.createReadStream(path))
+      const errors: Error[] = []
+      streams.forEach(stream => stream.on('error', err => { errors.push(err) }))
+      const fromStreams = await cids(streams.map((content, i) => ({ path: `${i}`, content })))
+
+      expect(fromStreams).to.have.lengthOf(3)
+      expect(fromStreams).to.deep.equal(await cids(bytes.map((content, i) => ({ path: `${i}`, content }))))
+      expect(errors).to.be.empty()
+    } finally {
+      await f.clean()
+    }
+  })
+
   it('fails the upload when it throws', async () => {
     const { ipfs } = await start('HTTP/1.1', 'reads')
     const failing = (async function * () {
@@ -270,9 +422,12 @@ describe('source of an upload', function () {
       yield new Uint8Array(3).fill(0x62)
     }
 
-    await drain(ipfs.addAll([{ path: 'a', content: chunks() }, { path: 'b', content: 'text' }]))
-    await ipfs.close()
-    await new Promise<void>(resolve => server.close(() => { resolve() }))
+    try {
+      await drain(ipfs.addAll([{ path: 'a', content: chunks() }, { path: 'b', content: 'text' }]))
+    } finally {
+      await ipfs.close()
+      await new Promise<void>(resolve => server.close(() => { resolve() }))
+    }
 
     const boundary = contentType.slice(contentType.indexOf('=') + 1)
     const part = (name: string, filename: string, content: string): string =>

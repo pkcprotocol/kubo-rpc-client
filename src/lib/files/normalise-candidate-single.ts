@@ -1,5 +1,5 @@
-import browserStreamToIt from 'browser-readablestream-to-it'
 import errCode from 'err-code'
+import { readWebStream } from '../close-source.ts'
 import { peekable as toPeekable } from '../peekable.ts'
 import {
   isBytes,
@@ -31,7 +31,7 @@ export async function * normaliseCandidateSingle (input: ImportCandidate, normal
 
   // Browser ReadableStream
   if (isReadableStream(input)) {
-    input = browserStreamToIt(input)
+    input = readWebStream(input)
   }
 
   // Iterable<?>

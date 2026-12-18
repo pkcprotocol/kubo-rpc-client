@@ -7,7 +7,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import tls from 'node:tls'
 import { expect } from 'aegir/chai'
-import { request } from 'undici'
+import { fetch, request } from 'undici'
 import { create } from '../../src/index.ts'
 import { KuboDispatcher } from '../../src/lib/dispatcher.ts'
 import { factory } from '../utils/factory.ts'
@@ -576,6 +576,124 @@ describe('http2', function () {
           process.on('uncaughtException', listener)
         }
       }
+    })
+  })
+
+  describe('aborting uploads the node is not reading', function () {
+    const UPLOADS = 6
+
+    /**
+     * A fake node that never reads a request body, so over HTTP/2 the first
+     * upload fills the flow-control window of the connection. It counts the
+     * uploads that started, and those it was told are over.
+     */
+    async function startUnreadingServer (protocol: 'h2c' | 'http/1.1'): Promise<Server & { started: number, ended: number, drain(): void }> {
+      const sockets = new Set<net.Socket>()
+      const requests: http.IncomingMessage[] = []
+      const server = protocol === 'h2c' ? http2.createServer() : http.createServer()
+      const fake = {
+        url: '',
+        port: 0,
+        started: 0,
+        ended: 0,
+        drain: () => { requests.forEach(req => req.resume()) },
+        close: async () => {
+          for (const socket of sockets) {
+            socket.destroy()
+          }
+          await close(server)
+        }
+      }
+      server.on('connection', (socket: net.Socket) => {
+        sockets.add(socket)
+        socket.on('error', () => {})
+        socket.on('close', () => sockets.delete(socket))
+      })
+      if (protocol === 'h2c') {
+        server.on('stream', (stream: http2.ServerHttp2Stream) => {
+          fake.started++
+          stream.on('error', () => {})
+          stream.on('aborted', () => { fake.ended++ })
+        })
+      } else {
+        server.on('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
+          fake.started++
+          requests.push(req)
+          req.on('error', () => {})
+          res.on('close', () => { fake.ended++ })
+        })
+      }
+      fake.port = await listen(server as unknown as net.Server)
+      fake.url = `http://127.0.0.1:${fake.port}`
+      return fake
+    }
+
+    for (const protocol of ['h2c', 'http/1.1'] as const) {
+      it(`tells the node about every one of them over ${protocol}`, async () => {
+        const server = await startUnreadingServer(protocol)
+        servers.push(server)
+        const { ipfs, dispatcher } = client(server.url, { http2: protocol === 'h2c' ? 'auto' : 'never', ordinaryConnections: 1 })
+        const controller = new AbortController()
+
+        const uploads = Array.from({ length: UPLOADS }, async () => ipfs.add((async function * () {
+          for (let i = 0; i < 32; i++) {
+            yield new Uint8Array(64 * 1024)
+          }
+        })(), { signal: controller.signal }))
+        const results = Promise.allSettled(uploads)
+        await pWaitFor(() => server.started === UPLOADS)
+        expect(dispatcher.protocol).to.equal(protocol)
+        // time for the bodies to fill the window
+        await new Promise(resolve => setTimeout(resolve, 500))
+        expect(server.ended).to.equal(0)
+
+        controller.abort()
+        expect((await results).map(({ status }) => status)).to.deep.equal(new Array(UPLOADS).fill('rejected'))
+        // over HTTP/1.1 the end of a connection comes after the bytes that were
+        // not read yet; over HTTP/2 a reset does not wait for them
+        server.drain()
+        await pWaitFor(() => server.ended === UPLOADS, { timeout: 3000 }).catch(() => {})
+
+        expect(server.ended).to.equal(UPLOADS, 'uploads the node was told are over')
+      })
+    }
+
+    it('stops reading the body of one, and closes it, over h2c', async () => {
+      const server = await startUnreadingServer('h2c')
+      servers.push(server)
+      const { dispatcher } = client(server.url, { ordinaryConnections: 1 })
+      const controller = new AbortController()
+      const chunks = 20_000
+      let read = 0
+      let closed = false
+
+      const upload = fetch(server.url, {
+        method: 'POST',
+        body: (async function * () {
+          try {
+            for (; read < chunks; read++) {
+              yield new Uint8Array(1024)
+            }
+          } finally {
+            closed = true
+          }
+        })(),
+        duplex: 'half',
+        dispatcher,
+        signal: controller.signal
+      })
+      const result = Promise.allSettled([upload])
+      await pWaitFor(() => server.started === 1)
+      await new Promise(resolve => setTimeout(resolve, 500))
+      const readBefore = read
+      expect(readBefore).to.be.lessThan(chunks)
+
+      controller.abort()
+      expect((await result)[0].status).to.equal('rejected')
+      await pWaitFor(() => closed, { timeout: 3000 }).catch(() => {})
+
+      expect(closed).to.be.true()
+      expect(read - readBefore).to.be.lessThan(10, 'chunks read after the abort')
     })
   })
 

@@ -1,6 +1,5 @@
 import http2 from 'node:http2'
 import { isIP } from 'node:net'
-import { Readable } from 'node:stream'
 import tls from 'node:tls'
 import { logger } from '@libp2p/logger'
 import { Agent, Client, Dispatcher } from 'undici'
@@ -171,22 +170,16 @@ const isPubsubSubscription = (options: Dispatcher.DispatchOptions): boolean => {
 // sends a whole file as one chunk.
 const MAX_BODY_CHUNK = 64 * 1024
 
-async function * split (source: AsyncIterable<Uint8Array | string>): AsyncGenerator<Uint8Array> {
+async function * split (source: AsyncIterable<Uint8Array | string>, over: () => boolean): AsyncGenerator<Uint8Array> {
   for await (const chunk of source) {
     const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk
     for (let start = 0; start < bytes.byteLength; start += MAX_BODY_CHUNK) {
+      if (over()) {
+        return
+      }
       yield bytes.subarray(start, start + MAX_BODY_CHUNK)
     }
   }
-}
-
-// a streamed body (what fetch passes) comes in pieces no larger than MAX_BODY_CHUNK
-function withBodyInPieces (options: Dispatcher.DispatchOptions): Dispatcher.DispatchOptions {
-  const body = options.body as unknown
-  if (body == null || typeof body === 'string' || body instanceof Uint8Array || typeof (body as AsyncIterable<unknown>)[Symbol.asyncIterator] !== 'function') {
-    return options
-  }
-  return { ...options, body: Readable.from(split(body as AsyncIterable<Uint8Array | string>), { objectMode: false }) }
 }
 
 interface Hooks {
@@ -251,6 +244,33 @@ function hooked (handler: Dispatcher.DispatchHandler, hooks: Hooks): Dispatcher.
       }
     }
   }
+}
+
+/**
+ * Dispatches a request over HTTP/2, a streamed body (what fetch passes) in
+ * pieces no larger than MAX_BODY_CHUNK.
+ *
+ * undici is given the generator itself, not a Readable of it: it pipes a
+ * Readable into the HTTP/2 stream, and a request that then fails while the
+ * connection's flow-control window is full ends without an RST_STREAM. The
+ * node would not learn that the request is over, and keep working on it.
+ *
+ * undici goes on reading a generator after its request is over, and does not
+ * close it, so that is done here. It closes the source of the body as well.
+ */
+function dispatchInPieces (client: Client, options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler): boolean {
+  const body = options.body as unknown
+  if (body == null || typeof body === 'string' || body instanceof Uint8Array || typeof (body as AsyncIterable<unknown>)[Symbol.asyncIterator] !== 'function') {
+    return client.dispatch(options, handler)
+  }
+  let over = false
+  const pieces = split(body as AsyncIterable<Uint8Array | string>, () => over)
+  return client.dispatch({ ...options, body: pieces as unknown as Dispatcher.DispatchOptions['body'] }, hooked(handler, {
+    done: () => {
+      over = true
+      pieces.return(undefined).catch(() => {})
+    }
+  }))
 }
 
 /**
@@ -422,7 +442,7 @@ class Http2Layout implements Layout {
       connection = this.#newConnection()
       this.#ordinary[slot] = connection
     }
-    return connection.client.dispatch(withBodyInPieces(options), handler)
+    return dispatchInPieces(connection.client, options, handler)
   }
 
   dispatchSubscription (options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler): boolean {
@@ -437,7 +457,7 @@ class Http2Layout implements Layout {
     if (taken.subscriptions >= this.#streams) {
       this.#withRoom.delete(taken)
     }
-    return taken.client.dispatch(withBodyInPieces(options), hooked(handler, {
+    return dispatchInPieces(taken.client, options, hooked(handler, {
       done: () => {
         taken.subscriptions--
         this.#withRoom.delete(taken)

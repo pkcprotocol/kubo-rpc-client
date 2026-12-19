@@ -30,10 +30,11 @@ export function closeStream (source: any): void {
  * Takes the iterator of a source, so that the source can be closed while a read
  * from it is under way: its `return()` goes straight to the source, once, and
  * not at all when the source has ended. What is not read through an iterator,
- * such as a string or bytes, is returned as it is, and so is an array.
+ * such as a string or bytes, is returned as it is, and so is an array, unless it
+ * has an async iterator of its own.
  */
 export function closeable (source: any): any {
-  if (typeof source !== 'object' || source == null || Array.isArray(source) || source instanceof String || isBytes(source) || isBlob(source)) {
+  if (typeof source !== 'object' || source == null || source instanceof String || isBytes(source) || isBlob(source) || (Array.isArray(source) && (source as any)[Symbol.asyncIterator] == null)) {
     return source
   }
   if (isReadableStream(source)) {
@@ -47,6 +48,10 @@ export function closeable (source: any): any {
   let over = false
   const self: AsyncIterableIterator<unknown> = {
     next: async () => {
+      // one without a return() would go on giving values after it was closed
+      if (over) {
+        return { done: true, value: undefined }
+      }
       const result = await iterator.next()
       over ||= result.done === true
       return result

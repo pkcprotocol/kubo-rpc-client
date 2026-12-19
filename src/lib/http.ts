@@ -119,11 +119,12 @@ export class HTTP {
    * Fetch
    */
   async fetch (resource: string | Request, options: HTTPOptions = {}): Promise<ExtendedResponse> {
+    const close = options.closeBody ?? this.opts.closeBody
     let open = true
     const closeBody = (): void => {
       if (open) {
         open = false
-        options.closeBody?.()
+        close?.()
       }
     }
 

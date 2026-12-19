@@ -320,6 +320,15 @@ describe('source of an upload', function () {
           expect(files.closed).to.equal(1)
         })
 
+        it('is closed once when it is an array with an iterator of its own whose return() can end the wait', async () => {
+          const { ipfs, node } = await start(protocol, 'reads')
+          const files = new Queue({ path: 'a', content: 'text' })
+          const list = Object.assign([], { [Symbol.asyncIterator]: () => files })
+          await abort(node, async signal => drain(ipfs.addAll(list, { signal })))
+          await waitUntil(() => files.closed > 0, 1000)
+          expect(files.closed).to.equal(1)
+        })
+
         it('is cancelled when it is a web stream of files', async () => {
           const { ipfs, node } = await start(protocol, 'reads')
           let cancelled = false
@@ -393,6 +402,28 @@ describe('source of an upload', function () {
         controller.abort()
         await expectClosed(source)
         await expect(results.next()).to.eventually.be.rejected()
+      })
+
+      it('is not read again after an abort when it has no return() and gives numbers', async () => {
+        const { ipfs, node } = await start(protocol, 'reads')
+        let reads = 0
+        const numbers: AsyncIterableIterator<number> = {
+          next: async () => {
+            reads++
+            await sleep(1)
+            return { done: false, value: 1 }
+          },
+          [Symbol.asyncIterator]: () => numbers
+        }
+
+        // the second file: the request is sent once the first one has data
+        await abort(node, async signal => drain(ipfs.addAll([{ path: 'a', content: 'text' }, { path: 'b', content: numbers as any }], { signal })))
+        expect(reads).to.be.greaterThan(0)
+        // a read may have been under way
+        await sleep(50)
+        const after = reads
+        await sleep(200)
+        expect(reads).to.equal(after)
       })
 
       it('is not asked for more files when addAll is aborted', async () => {
@@ -479,6 +510,16 @@ describe('source of an upload', function () {
     expect(closed).to.equal(1)
     await expect(drain(response.ndjson())).to.eventually.be.rejected()
     expect(closed).to.equal(1)
+  })
+
+  it('is closed by the closeBody given to the HTTP constructor, unless the request has its own', async () => {
+    const closed: string[] = []
+    const client = new HTTP({ closeBody: () => { closed.push('client') } })
+
+    await expect(client.post('http://127.0.0.1:1')).to.eventually.be.rejected()
+    expect(closed).to.deep.equal(['client'])
+    await expect(client.post('http://127.0.0.1:1', { closeBody: () => { closed.push('request') } })).to.eventually.be.rejected()
+    expect(closed).to.deep.equal(['client', 'request'])
   })
 
   it('may be a list with an undefined Symbol.asyncIterator', async () => {

@@ -52,6 +52,12 @@ export type FetchOptions = Override<RequestInit, {
    * progress, resolves later than that)
    */
   onResponseHeaders?(headers: Headers): void
+  /**
+   * Called once the request is over, whichever way it ended, to close what its
+   * body was read from: `fetch` does not stop reading a streamed body when it
+   * is aborted
+   */
+  closeBody?(): void
 }>
 
 export interface HTTPOptions extends FetchOptions {
@@ -113,6 +119,25 @@ export class HTTP {
    * Fetch
    */
   async fetch (resource: string | Request, options: HTTPOptions = {}): Promise<ExtendedResponse> {
+    const close = options.closeBody ?? this.opts.closeBody
+    let open = true
+    const closeBody = (): void => {
+      if (open) {
+        open = false
+        close?.()
+      }
+    }
+
+    try {
+      return await this.#fetch(resource, { ...options, closeBody })
+    } catch (err) {
+      // there may have been no request: one with an invalid header, for example
+      closeBody()
+      throw err
+    }
+  }
+
+  async #fetch (resource: string | Request, options: HTTPOptions): Promise<ExtendedResponse> {
     const opts = merge({}, this.opts, options)
     const headers = new Headers(opts.headers)
 
@@ -158,6 +183,10 @@ export class HTTP {
     }
     const signal = anySignal([opts.signal, timedOut.signal])
     const stopTimer = (): void => { clearTimeout(timer) }
+    // not left to the end of the response: after an abort nobody may read on
+    // to it
+    const onAbort = (): void => { opts.closeBody?.() }
+    signal.addEventListener('abort', onAbort)
     // a stream (X-Chunked-Output: values, such as a pubsub subscription;
     // X-Stream-Output: bytes, such as cat or get) takes as long as it takes
     const stopTimerIfStreamed = (responseHeaders: Headers): void => {
@@ -170,7 +199,9 @@ export class HTTP {
       if (!finished) {
         finished = true
         stopTimer()
+        signal.removeEventListener('abort', onAbort)
         signal.clear()
+        opts.closeBody?.()
       }
     }
 

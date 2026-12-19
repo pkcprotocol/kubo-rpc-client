@@ -13,7 +13,7 @@ export function createAddAll (client: HTTPRPCClient): KuboRPCClient['addAll'] {
     const signal = anySignal([controller.signal, options.signal])
 
     try {
-      const { headers, body, total, parts } =
+      const { headers, body, total, parts, closeBody } =
         await multipartRequest(source, controller, options.headers)
 
       // In browser response body only starts streaming once upload is
@@ -34,7 +34,8 @@ export function createAddAll (client: HTTPRPCClient): KuboRPCClient['addAll'] {
         onUploadProgress,
         signal,
         headers,
-        body
+        body,
+        closeBody
       })
 
       for await (let file of res.ndjson()) {

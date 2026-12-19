@@ -20,6 +20,7 @@
 > | A node that went away no longer throws an uncaught assertion out of undici when more subscriptions than `maxOpeningSubscriptions` are asked of it over HTTP/2: a subscription that waited its turn was sent from inside the loop in which undici fails the requests of a connection it could not make ([#8](https://github.com/pkcprotocol/kubo-rpc-client/issues/8)) | fork only (the pacing is this fork's) |
 > | `key.import` sends the key as a multipart file, which Kubo requires; it takes libp2p protobuf bytes or a PKCS #8 PEM string, has Kubo's `format`, `ipnsBase` and `allowAnyKeyType` options, and no longer takes a password, which Kubo never accepted ([#14](https://github.com/pkcprotocol/kubo-rpc-client/issues/14)) | [ipfs/js-kubo-rpc-client#387](https://github.com/ipfs/js-kubo-rpc-client/pull/387) |
 > | Over HTTP/2, an upload that is aborted or times out is reset on the node even when the connection's flow-control window is full; the node used to keep working on it, holding its pin lock ([#19](https://github.com/pkcprotocol/kubo-rpc-client/issues/19)) | fork only (HTTP/2 is this fork's) |
+> | An upload whose request is over (aborted, timed out, refused) no longer reads its source and closes it, the streams of an `addAll` array it had not reached included: an endless source was read forever, and a file could stay open ([#22](https://github.com/pkcprotocol/kubo-rpc-client/issues/22)) | upstream PR to come |
 >
 > Not detected: a subscription whose handler inside Kubo is stuck, with its connection still open and answering, delivers no more messages and reports nothing. Detecting that needs a heartbeat from Kubo.
 >
@@ -141,6 +142,18 @@ All core API methods take *additional* `options` specific to the HTTP API:
 
 - `headers` - An object or [Headers](https://developer.mozilla.org/en-US/docs/Web/API/Headers) instance that can be used to set custom HTTP headers. Note that this option can also be [configured globally](#custom-headers) via the constructor options.
 - `searchParams` - An object or [`URLSearchParams`](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) instance that can be used to add additional query parameters to the query string sent with each request.
+
+### Sources of an upload
+
+Once the request of an upload (`add`, `addAll`, `files.write`, `dag.import`) is over, the client closes what it was reading from. When it was aborted, timed out or failed, that means:
+
+- The streams passed to it are destroyed (Node.js streams) or cancelled (web streams), also while they wait for data. To try again, make new streams.
+- `addAll` does the same with every stream in an array, the ones it had not reached yet included: `fs.createReadStream()` opens its file at once. Any other list, such as an async generator, is closed and not read on.
+- An async generator that is itself waiting for something closes only when that arrives, because JavaScript has no way to interrupt it. Pass your own `AbortSignal` to what it waits for.
+
+The request is sent once the first data of the first file has arrived. Until then aborting it has no effect.
+
+In browsers, sources are read whole before the request is sent.
 
 ### Instance Utils
 

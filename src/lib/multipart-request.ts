@@ -9,6 +9,11 @@ export interface MultipartRequest {
   parts: Array<{ name?: string, start: number, end: number }>
   headers: Headers | Record<string, string>
   body: BodyInit
+  /**
+   * Stops reading the source of the body and closes it. Called by `HTTP.fetch`
+   * once the request is over
+   */
+  closeBody?(): void
 }
 
 export async function multipartRequest (source: ImportCandidateStream, abortController: AbortController, headers: Headers | Record<string, string> = {}, boundary: string = `-----------------------------${nanoid()}`): Promise<MultipartRequest> {
